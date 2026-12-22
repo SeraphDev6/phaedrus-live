@@ -1,0 +1,87 @@
+"""Settings, read from the environment (and a local .env file when present).
+
+Vendor and model names live here and nowhere else.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # --- product ---
+    agent_name: str = "Phaedrus"
+    # How to spell the name for the voice if it doesn't say "FEE-drus" on its own.
+    # Only the synthesizer sees this. Transcripts keep the real spelling.
+    agent_name_spoken: str = ""
+    callbacks_enabled: bool = False
+    payments_enabled: bool = False
+    sms_enabled: bool = False
+
+    # --- where we live ---
+    # The public https origin Twilio reaches us at, with no trailing slash.
+    # Signatures are checked against it and the stream URL is built from it.
+    public_base_url: str = "https://phaedrus.live"
+    host: str = "0.0.0.0"
+    port: int = 8080
+    database_url: str = "postgresql://phaedrus:phaedrus@localhost:5432/phaedrus"
+
+    # --- secrets ---
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    azure_speech_key: str = ""
+    azure_speech_region: str = "eastus"
+    anthropic_api_key: str = ""
+    # A Fernet key. See .env.example for how to make one.
+    phone_encryption_key: str = ""
+    # Any long random string. Changing it orphans every stored caller.
+    phone_hash_key: str = ""
+
+    # --- models and voices ---
+    talker_model: str = "claude-haiku-5-5"
+    talker_max_tokens: int = 200
+    assessor_model: str = "claude-sonnet-5-6"
+    tts_voice: str = "en-US-AndrewNeural"
+    # Synthesize at 16 kHz and convert to phone audio on the way out. At 8 kHz
+    # Pipecat 1.19 falls back to an approximation for where each later sentence's
+    # words land in time, which can mark a word as heard just before it is.
+    tts_sample_rate: int = 16000
+
+    # --- voice pipeline (SPEC section 6: first guesses, tune in a car) ---
+    vad_stop_secs: float = 0.2
+    user_turn_stop_timeout: float = 5.0
+    stt_segmentation_silence_ms: int = 300
+    # 0 keeps Pipecat's default start strategies. Above 0, the caller has to say
+    # this many words to interrupt the agent, so road noise and "mm-hm" don't.
+    interrupt_min_words: int = 0
+
+    # --- turn timing ---
+    listen_secs: float = 8.0
+    think_secs: float = 12.0
+    hold_check_in_secs: float = 60.0
+    hold_limit_secs: float = 120.0
+
+    # --- limits (SPEC sections 4 and 9) ---
+    max_concurrent_calls: int = 5
+    max_call_minutes: float = 15.0
+    max_calls_per_number_per_day: int = 8
+    stream_token_ttl_secs: int = 60
+    # How long a deploy waits for live calls to finish before restarting anyway.
+    drain_timeout_secs: float = Field(default=16 * 60)
+
+    @property
+    def stream_url(self) -> str:
+        return (
+            self.public_base_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+            + "/voice/stream"
+        )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

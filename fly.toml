@@ -1,0 +1,33 @@
+# Not yet deployed from this file. Set `app` to your Fly app name.
+app = "phaedrus"
+primary_region = "iad"
+
+# The server finishes live calls before it stops (see src/phaedrus/web/serve.py).
+# Fly waits at most 300 seconds, so a call longer than that can still be cut by a
+# deploy. Deploy when /healthz shows no active calls.
+kill_signal = "SIGTERM"
+kill_timeout = 300
+
+[deploy]
+  release_command = "python -m phaedrus.db.migrate"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # A cold start means dead air on a ringing phone.
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "30s"
+
+[[vm]]
+  # Smart Turn and the voice activity model run on this machine's CPU.
+  cpu_kind = "shared"
+  cpus = 2
+  memory = "2gb"

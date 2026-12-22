@@ -1,0 +1,179 @@
+"""Connects the turn state machine to the Pipecat pipeline.
+
+The gate sits between the user aggregator and the LLM. Pipecat decides when the
+caller's turn has ended and writes it to the conversation. The gate then asks the
+turn state machine what that turn means, and either lets the Talker reply, says a
+fixed line, or stays quiet. It also runs the machine's silence deadlines.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+
+from loguru import logger
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    CancelFrame,
+    EndFrame,
+    EndWorkerFrame,
+    Frame,
+    LLMContextFrame,
+    LLMContextUserTurnFrame,
+    LLMUpdateSettingsFrame,
+    TTSSpeakFrame,
+    UserStartedSpeakingFrame,
+)
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.settings import LLMSettings
+
+from phaedrus.core.talker import RECONNECTED_NOTE, SILENCE_NOTE
+from phaedrus.core.turn_state import (
+    Action,
+    Cue,
+    Ignore,
+    Line,
+    Respond,
+    Say,
+    TurnStateMachine,
+)
+
+
+class TurnGate(FrameProcessor):
+    def __init__(
+        self,
+        *,
+        machine: TurnStateMachine,
+        context: LLMContext,
+        prompt_for: Callable[[Cue], str],
+        line_for: Callable[[Line], str],
+        on_caller_turn: Callable[[str], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        **kwargs,
+    ):
+        """
+        Args:
+            machine: The turn states for this call.
+            context: The conversation the aggregators write to.
+            prompt_for: The Talker's instructions for a reply made under this cue.
+            line_for: The words of a fixed line.
+            on_caller_turn: Called with each caller turn that is kept in the conversation.
+            clock: Monotonic seconds. Replaceable in tests.
+        """
+        super().__init__(**kwargs)
+        self._machine = machine
+        self._context = context
+        self._prompt_for = prompt_for
+        self._line_for = line_for
+        self._on_caller_turn = on_caller_turn
+        self._clock = clock
+        # What the caller said in the turn whose context frame is about to arrive.
+        self._heard: str | None = None
+        # The cue for a reply someone outside the gate asked for.
+        self._next_cue: Cue | None = None
+        self._deadline_changed = asyncio.Event()
+        self._watcher: asyncio.Task | None = None
+
+    def expect_reply(self, cue: Cue) -> None:
+        """Say why the Talker is about to be run from outside (an `LLMRunFrame`)."""
+        self._next_cue = cue
+        if cue is Cue.RECONNECTED:
+            self._context.add_message({"role": "developer", "content": RECONNECTED_NOTE})
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+
+        if isinstance(frame, BotStartedSpeakingFrame):
+            self._machine.agent_started_speaking(self._clock())
+            self._rearm()
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self._machine.agent_stopped_speaking(self._clock())
+            self._rearm()
+        elif isinstance(frame, UserStartedSpeakingFrame):
+            self._machine.caller_started_speaking(self._clock())
+            self._rearm()
+        elif isinstance(frame, LLMContextUserTurnFrame):
+            if not frame.speculation:
+                self._heard = frame.text
+        elif isinstance(frame, LLMContextFrame) and direction is FrameDirection.DOWNSTREAM:
+            await self._on_context_frame(frame)
+            return  # Passed on, or not, by the action taken.
+        elif isinstance(frame, (EndFrame, CancelFrame)):
+            await self._stop_watcher()
+
+        await self.push_frame(frame, direction)
+
+    async def _on_context_frame(self, frame: LLMContextFrame) -> None:
+        heard, self._heard = self._heard, None
+        if heard is None:
+            # Not a caller turn: the pipeline or our own code asked for a reply.
+            cue, self._next_cue = self._next_cue or Cue.PICK_UP, None
+            self._machine.reply_expected(self._clock())
+            await self._reply(cue, frame)
+        else:
+            action = self._machine.caller_turn(heard, self._clock())
+            logger.debug("caller turn {!r} -> {} ({})", heard, action, self._machine.state)
+            if isinstance(action, Ignore) and action.forget:
+                self._forget_last_caller_message(heard)
+            elif self._on_caller_turn:
+                self._on_caller_turn(heard)
+            await self._perform(action, frame)
+        self._rearm()
+
+    async def _perform(self, action: Action | None, frame: LLMContextFrame | None) -> None:
+        if isinstance(action, Respond):
+            if frame is None:
+                # Nobody spoke, so tell the model what it is replying to. A request
+                # must not end on the model's own last message.
+                self._context.add_message({"role": "developer", "content": SILENCE_NOTE})
+            await self._reply(action.cue, frame)
+        elif isinstance(action, Say):
+            await self.push_frame(TTSSpeakFrame(self._line_for(action.line)))
+        else:
+            return
+        if action.end_call:
+            # Queued behind the speech, so the call ends once it has been played.
+            await self.push_frame(EndWorkerFrame(reason="turn state"))
+
+    async def _reply(self, cue: Cue, frame: LLMContextFrame | None) -> None:
+        await self.push_frame(
+            LLMUpdateSettingsFrame(delta=LLMSettings(system_instruction=self._prompt_for(cue)))
+        )
+        await self.push_frame(frame or LLMContextFrame(context=self._context))
+
+    def _forget_last_caller_message(self, heard: str) -> None:
+        """Drop something that wasn't said to us, so the model never sees it."""
+        messages = self._context.get_messages()
+        if messages and messages[-1].get("role") == "user" and messages[-1].get("content") == heard:
+            self._context.set_messages(messages[:-1])
+
+    # --- silence deadlines ---
+
+    def _rearm(self) -> None:
+        if self._watcher is None:
+            self._watcher = self.create_task(self._watch_deadline(), "turn-deadline")
+        self._deadline_changed.set()
+
+    async def _stop_watcher(self) -> None:
+        if self._watcher is not None:
+            watcher, self._watcher = self._watcher, None
+            await self.cancel_task(watcher)
+
+    async def _watch_deadline(self) -> None:
+        while True:
+            self._deadline_changed.clear()
+            deadline = self._machine.deadline
+            wait = None if deadline is None else max(0.0, deadline - self._clock())
+            try:
+                async with asyncio.timeout(wait):
+                    await self._deadline_changed.wait()
+                continue
+            except TimeoutError:
+                pass
+            action = self._machine.timeout(self._clock())
+            if action is not None:
+                logger.debug("silence -> {} ({})", action, self._machine.state)
+                await self._perform(action, None)
