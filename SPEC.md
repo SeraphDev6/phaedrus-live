@@ -2,7 +2,7 @@
 
 *It calls. You explain.*
 
-Named for the Plato dialogue where two people leave the city and talk an idea through on the way. Its best-known argument is that writing only gives the appearance of wisdom, because words on a page can't answer when you question them. Said "FEE-drus." Lives at phaedrus.live. The repo is MyVoiceTutor.
+Named for the Plato dialogue where two people leave the city and talk an idea through on the way. Its best-known argument is that writing only gives the appearance of wisdom, because words on a page can't answer when you question them. Said "FEE-drus." Lives at phaedrus.live.
 
 A phone line for adults who want to understand something on the drive to work. You pick the topic. It calls you on your schedule, asks you to explain the idea in your own words, finds the soft spot, and works on that.
 
