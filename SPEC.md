@@ -1,4 +1,4 @@
-# Say It Back (working title)
+# MyVoiceTutor (repo name, product name not decided)
 
 A phone line for adults who want to understand something on the drive to work. You pick the topic. It calls you on your schedule, asks you to explain the idea in your own words, finds the soft spot, and works on that.
 
@@ -65,7 +65,7 @@ Onboarding must never feel like a form being read aloud. If they won't explain a
 
 ### 3.2 Lesson (outbound)
 
-1. "Hey, it's Say It Back. You asked me to call about [topic]. Good time?"
+1. "Hey, it's [product name]. You asked me to call about [topic]. Good time?"
 2. If no: offer to reschedule, then end. No guilt.
 3. Open with a real quote from last time and the gap in it.
 4. Work through the map (section 5), one idea at a time, the caller explaining.
@@ -326,7 +326,7 @@ Schedules are stored as local time plus timezone, never as UTC, or every call mo
 | `POST /voice/status` | Call status and answering-machine results; closes the call and queues follow-up |
 | `POST /sms/inbound` | STOP and HELP handling |
 | `GET /healthz` | Health check |
-| `GET /` | One page: what this is, the number, how to delete your data |
+| `GET /` | One page: what this is, the number, how to delete your data, and a link to the source code (AGPL requires offering it to users) |
 
 Validate Twilio's signature on every webhook. For the WebSocket, put a short-lived, single-use token and our `call_id` in `<Parameter>` elements, and check them against the `callSid` in the `start` message before building a pipeline or spending anything. Query strings on the stream URL are not a safe place for either.
 
@@ -406,12 +406,18 @@ Build a text-only harness that runs the Talker and Assessor against simulated ca
 
 The LLM step is the best place to win back the time Azure spends. The risk is a faster model that praises fuzzy answers or gives the answer away.
 
-Run both candidates with the same prompts, maps, topics, and simulated callers. The Assessor stays on Claude for both, so the grading doesn't change between runs. Run each caller and topic pair at least 3 times, because one run is noise.
+Run both candidates with the same prompts, maps, topics, and simulated callers. The Assessor stays the same for both, so the grading doesn't change between runs. Run each caller and topic pair at least 3 times, because one run is noise.
 
 | Candidate | Settings |
 |---|---|
 | `claude-haiku-5-5` | Defaults, streaming |
 | `openai/gpt-oss-120b` on Groq | Reasoning effort `low`, streaming. It's a reasoning model, so anything higher spends the speed gain before the first word. Never send reasoning text to the voice |
+
+**Keep the grading honest.** The Assessor is a Claude model and one candidate is too, so it may favor answers that sound like its own. Three safeguards:
+
+- **Score against what was planted.** The harness knows which misconception each simulated caller holds and when an explanation is truly right. Compare with that wherever possible, instead of asking a model for its opinion.
+- **You are the judge that counts.** Take the 50 or more hand-labeled turns evenly from both candidates, shuffled, with model names removed. Report the Assessor's agreement with you separately for each candidate. If the gap is more than 5 points, rank them on your labels, and label more turns if it's close.
+- **Add a second grader** from a company that made neither candidate, so not Anthropic or OpenAI. It only runs offline in the harness and never touches a live call. If the two graders pick different winners, neither decides. Your labels do.
 
 **How to decide:**
 
@@ -436,7 +442,7 @@ Text tests can't catch an agent that talks over people. Record at least 40 clips
 
 ### Running it
 
-Run the simulated callers over 10 topics. Hand-label at least 50 turns to check that the grader agrees with a person before trusting its numbers. Put the results in the README, including the ones that miss.
+Run the simulated callers over 10 topics. Hand-label at least 50 turns, without seeing which model produced them, to check that the grader agrees with a person before trusting its numbers. Put the results in the README, including the ones that miss.
 
 ---
 
@@ -507,7 +513,7 @@ Projects must be new, or significantly modified after December 1, 2026. Build th
 
 | Decision | Default if nobody decides |
 |---|---|
-| Name | Say It Back |
+| Product name | None yet. Keep it in one config value, since the agent says it aloud. "Voice Tutor" is already used by several AI tutoring products |
 | Talker model | Haiku, unless Groq wins the bake-off in section 12 |
 | Speech vendor | Azure both ways, unless it fails the speed check in section 6 |
 | License | AGPL-3.0 |
