@@ -1,4 +1,8 @@
-# MyVoiceTutor (repo name, product name not decided)
+# Phaedrus
+
+*It calls. You explain.*
+
+Named for the Plato dialogue where two people leave the city and talk an idea through on the way. Its best-known argument is that writing only gives the appearance of wisdom, because words on a page can't answer when you question them. Said "FEE-drus." Lives at phaedrus.live. The repo is MyVoiceTutor.
 
 A phone line for adults who want to understand something on the drive to work. You pick the topic. It calls you on your schedule, asks you to explain the idea in your own words, finds the soft spot, and works on that.
 
@@ -65,7 +69,7 @@ Onboarding must never feel like a form being read aloud. If they won't explain a
 
 ### 3.2 Lesson (outbound)
 
-1. "Hey, it's [product name]. You asked me to call about [topic]. Good time?"
+1. "Hey, it's Phaedrus. You asked me to call about [topic]. Good time?"
 2. If no: offer to reschedule, then end. No guilt.
 3. Open with a real quote from last time and the gap in it.
 4. Work through the map (section 5), one idea at a time, the caller explaining.
@@ -285,6 +289,12 @@ Pipecat uses word timestamps for this. Test it directly: interrupt mid-sentence 
 - If it doesn't know, it says so. No invented facts, because nobody can check one while driving.
 - No lists, no symbols, no URLs aloud. Numbers written the way they're spoken.
 
+### Saying the name
+
+Keep the product name in one config value, with its pronunciation beside it. Check how the chosen Azure voice says "Phaedrus" before recording anything. If it isn't "FEE-drus," set the pronunciation in SSML or send the voice a phonetic spelling. Transcripts and stored turns always keep the real spelling.
+
+Speech-to-text will probably mangle it too, so never depend on a caller saying the name.
+
 ### Tone
 
 A sharp friend in the passenger seat who finds this interesting. Not a teacher, a coach, or a host.
@@ -326,7 +336,7 @@ Schedules are stored as local time plus timezone, never as UTC, or every call mo
 | `POST /voice/status` | Call status and answering-machine results; closes the call and queues follow-up |
 | `POST /sms/inbound` | STOP and HELP handling |
 | `GET /healthz` | Health check |
-| `GET /` | One page: what this is, the number, how to delete your data, and a link to the source code (AGPL requires offering it to users) |
+| `GET /` | phaedrus.live. One page: what this is, the number, how to delete your data, and a link to the source code (AGPL requires offering it to users) |
 
 Validate Twilio's signature on every webhook. For the WebSocket, put a short-lived, single-use token and our `call_id` in `<Parameter>` elements, and check them against the `callSid` in the `start` message before building a pipeline or spending anything. Query strings on the stream URL are not a safe place for either.
 
@@ -455,6 +465,7 @@ Each phase ends with something you can hear or measure.
 - Create an Azure Speech resource in US East, in your own subscription, not an employer's or client's. Add a budget alert
 - Create Anthropic and Groq keys, each with a spending limit
 - Request the $25 promo code (requests close January 22, 12:00 pm PT)
+- Point phaedrus.live at the server and confirm HTTPS works, since Twilio needs it for webhooks and `wss://`
 - Buy a number. Start SMS verification
 - New public repo with a license showing in the About section. Default: AGPL-3.0
 
@@ -513,7 +524,6 @@ Projects must be new, or significantly modified after December 1, 2026. Build th
 
 | Decision | Default if nobody decides |
 |---|---|
-| Product name | None yet. Keep it in one config value, since the agent says it aloud. "Voice Tutor" is already used by several AI tutoring products |
 | Talker model | Haiku, unless Groq wins the bake-off in section 12 |
 | Speech vendor | Azure both ways, unless it fails the speed check in section 6 |
 | License | AGPL-3.0 |
