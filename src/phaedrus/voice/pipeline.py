@@ -9,6 +9,7 @@ Settings here follow SPEC section 6. They are first guesses to tune in a car.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -41,12 +42,24 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from phaedrus.calls import CallSession
 from phaedrus.config import Settings
 from phaedrus.core import talker
+from phaedrus.core.calling import can_call_back
 from phaedrus.core.turn_state import Cue, Timing, TurnStateMachine
+from phaedrus.db.jobs import Jobs
 from phaedrus.db.repo import Repo, Turn
 from phaedrus.transcript import TranscriptRecorder
 from phaedrus.voice.gate import TurnGate
+from phaedrus.voice.tools import CallActions
 
 PHONE_SAMPLE_RATE = 8000
+
+
+@dataclass
+class CallState:
+    """What the parts of one call's pipeline need to tell each other."""
+
+    last_caller_words: str = ""
+    # Hang up once the agent's next reply has been spoken.
+    end_after_reply: bool = False
 
 
 def build_transport(session: CallSession, settings: Settings) -> FastAPIWebsocketTransport:
@@ -81,14 +94,18 @@ def _user_turn_strategies(settings: Settings) -> UserTurnStrategies:
     return UserTurnStrategies()
 
 
-def _context_from(turns: list[Turn]) -> LLMContext:
-    """Rebuild the conversation after a reconnect, from what was saved."""
-    return LLMContext(
-        messages=[
-            {"role": "user" if t.speaker == "caller" else "assistant", "content": t.text}
-            for t in turns
-        ]
-    )
+def _messages(turns: list[Turn]) -> list[dict]:
+    return [
+        {"role": "user" if t.speaker == "caller" else "assistant", "content": t.text} for t in turns
+    ]
+
+
+def conversation_so_far(*, earlier_call: list[Turn], this_call: list[Turn]) -> list[dict]:
+    """The saved conversation: the call this one follows, then this call up to a reconnect."""
+    messages = _messages(earlier_call)
+    if earlier_call:
+        messages.append({"role": "developer", "content": talker.CALLBACK_NOTE})
+    return messages + _messages(this_call)
 
 
 def build_worker(
@@ -96,18 +113,33 @@ def build_worker(
     settings: Settings,
     recorder: TranscriptRecorder,
     *,
-    earlier_turns: list[Turn] | None = None,
+    messages: list[dict] | None = None,
+    call: str = "onboarding",
+    state: CallState | None = None,
+    actions: CallActions | None = None,
 ) -> tuple[PipelineWorker, TurnGate]:
-    """Wire up one call's pipeline. Makes no network calls until it is run."""
+    """Wire up one call's pipeline. Makes no network calls until it is run.
+
+    Args:
+        messages: The conversation so far, if this call continues one.
+        call: "onboarding" when they phoned us, "callback" when we phoned them.
+        actions: What the Talker may do. None when we can't call this number.
+    """
+    state = state or CallState()
 
     def prompt_for(cue: Cue) -> str:
         return talker.system_prompt(
             talker.Situation(
                 cue=cue,
                 agent_name=settings.agent_name,
-                callbacks_enabled=settings.callbacks_enabled,
+                callbacks_enabled=actions is not None,
+                call=call,
             )
         )
+
+    def caller_said(text: str) -> None:
+        state.last_caller_words = text
+        recorder.caller_said(text)
 
     async def pronounce(text: str, _text_type) -> str:
         # Only the synthesizer sees this. The conversation keeps the real spelling.
@@ -145,7 +177,11 @@ def build_worker(
         text_transforms=[("*", pronounce)],
     )
 
-    context = _context_from(earlier_turns or [])
+    if actions is not None:
+        actions.register(llm)
+        context = LLMContext(messages=messages or [], tools=actions.schema())
+    else:
+        context = LLMContext(messages=messages or [])
     aggregators = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
@@ -166,13 +202,16 @@ def build_worker(
         ),
         context=context,
         prompt_for=prompt_for,
-        line_for=lambda which: talker.line(which, callbacks_enabled=settings.callbacks_enabled),
-        on_caller_turn=recorder.caller_said,
+        line_for=lambda which: talker.line(which, callbacks_enabled=actions is not None),
+        on_caller_turn=caller_said,
     )
 
     @aggregators.assistant().event_handler("on_assistant_turn_stopped")
     async def on_assistant_turn_stopped(_aggregator, message):
         recorder.agent_said(message.content, interrupted=message.interrupted)
+        if state.end_after_reply and message.content.strip():
+            # The goodbye has been said. Ends the call once its audio has played.
+            await worker.stop_when_done()
 
     latency = UserBotLatencyObserver()
 
@@ -216,19 +255,53 @@ def build_worker(
 
 async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None:
     """Hold the conversation. Returns when the call is over."""
-    earlier_turns = await repo.list_turns(session.call_id) if session.resumed else []
+    outbound = session.direction == "outbound"
+    this_call = await repo.list_turns(session.call_id) if session.resumed else []
+    earlier_call = await repo.list_turns(session.follows_call_id) if session.follows_call_id else []
+
+    state = CallState()
+    caller = await repo.get_caller(session.caller_id)
+    actions = None
+    if (
+        settings.callbacks_enabled
+        and caller
+        and not caller.opted_out
+        and can_call_back(caller.phone)
+    ):
+
+        def end_after_reply() -> None:
+            state.end_after_reply = True
+
+        actions = CallActions(
+            session=session,
+            settings=settings,
+            repo=repo,
+            jobs=Jobs(repo.pool),
+            last_caller_words=lambda: state.last_caller_words,
+            on_call_should_end=end_after_reply,
+        )
+
     recorder = TranscriptRecorder(repo, session.call_id)
     transport = build_transport(session, settings)
-    worker, gate = build_worker(transport, settings, recorder, earlier_turns=earlier_turns)
+    worker, gate = build_worker(
+        transport,
+        settings,
+        recorder,
+        messages=conversation_so_far(earlier_call=earlier_call, this_call=this_call),
+        call="callback" if outbound else "onboarding",
+        state=state,
+        actions=actions,
+    )
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport, _websocket):
-        if earlier_turns:
+        if this_call:
             gate.expect_reply(Cue.RECONNECTED)
             await worker.queue_frames([LLMRunFrame()])
-        else:
-            await worker.queue_frames([TTSSpeakFrame(talker.greeting(settings.agent_name))])
-            await repo.mark_disclosed(session.call_id)
+            return
+        opening = talker.callback_greeting if outbound else talker.greeting
+        await worker.queue_frames([TTSSpeakFrame(opening(settings.agent_name))])
+        await repo.mark_disclosed(session.call_id)
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport, _websocket):

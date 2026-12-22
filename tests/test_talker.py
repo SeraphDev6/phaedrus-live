@@ -30,8 +30,8 @@ def test_fixed_lines_fit_the_word_limit_and_never_point_at_a_screen():
 def test_no_callback_offer_until_callbacks_exist():
     off = talker.system_prompt(talker.Situation(callbacks_enabled=False))
     on = talker.system_prompt(talker.Situation(callbacks_enabled=True))
-    assert "call them back in five minutes" in on
-    assert "call them back in five minutes" not in off
+    assert "call you back in five minutes" in on
+    assert "call you back in five minutes" not in off
 
 
 def test_spoken_name():

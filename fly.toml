@@ -8,10 +8,16 @@ primary_region = "iad"
 kill_signal = "SIGTERM"
 kill_timeout = 300
 
+[processes]
+  web = "python -m phaedrus.web.serve"
+  # Places callbacks. Safe to restart at any time: a job is never dialed twice.
+  worker = "python -m phaedrus.worker"
+
 [deploy]
   release_command = "python -m phaedrus.db.migrate"
 
 [http_service]
+  processes = ["web"]
   internal_port = 8080
   force_https = true
   # A cold start means dead air on a ringing phone.

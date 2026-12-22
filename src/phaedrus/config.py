@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     # --- secrets ---
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
+    # The number judges dial, in +1XXXXXXXXXX form. Callbacks come from it.
+    twilio_phone_number: str = ""
     azure_speech_key: str = ""
     azure_speech_region: str = "eastus"
     anthropic_api_key: str = ""
@@ -65,6 +67,13 @@ class Settings(BaseSettings):
     think_secs: float = 12.0
     hold_check_in_secs: float = 60.0
     hold_limit_secs: float = 120.0
+
+    # --- callbacks ---
+    # The longest wait a caller can ask for. Short enough that "you asked a few
+    # minutes ago" still holds, so the 7am to 9pm rule doesn't apply.
+    callback_max_minutes: int = 30
+    ring_timeout_secs: int = 25
+    worker_poll_secs: float = 1.0
 
     # --- limits (SPEC sections 4 and 9) ---
     max_concurrent_calls: int = 5

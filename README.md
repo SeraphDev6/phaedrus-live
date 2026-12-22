@@ -8,8 +8,9 @@ spot, and works on that. The full design is in [SPEC.md](SPEC.md).
 
 ## Where the build is
 
-Phase 1 of the spec ("It talks") is written. **It has not been on a real phone
-yet**, so nothing about audio, turn-taking or latency is proven.
+Phases 1 and 2 of the spec ("It talks", "It calls back") are written. **Neither
+has been on a real phone yet**, so nothing about audio, turn-taking, latency or
+real outbound calls is proven.
 
 | Piece | State |
 |---|---|
@@ -20,7 +21,12 @@ yet**, so nothing about audio, turn-taking or latency is proven.
 | Limits: concurrent calls, calls per number per day, minutes per call | Written and tested, except the minutes cap |
 | A deploy waits for live calls to finish | Checked against a running server |
 | Pipecat pipeline: Azure speech both ways, Claude Haiku as the Talker | Builds against Pipecat 1.19.0. Never run with real audio |
-| Callbacks, lesson maps, the Assessor, texts, the harness, the landing page | Not started |
+| Job queue in Postgres; a retried job never dials twice | Written and tested against Postgres with a stand-in for Twilio |
+| Callback on request, with the caller's words stored as consent | Written and tested, up to the Twilio request itself |
+| Voicemail: hang up, no message, marked missed. No answer: no retry | Written and tested with a stand-in for Twilio |
+| "Stop calling me" cancels every future call | Written and tested |
+| The Talker using those actions in a live conversation | Never run |
+| Recurring schedules, "delete my data", lesson maps, the Assessor, texts, the harness, the landing page | Not started |
 
 ## How it is laid out
 
@@ -53,6 +59,12 @@ uv run python -m phaedrus.db.migrate
 
 ```bash
 uv run python -m phaedrus.web.serve
+```
+
+Callbacks need a second process, and `CALLBACKS_ENABLED=true`:
+
+```bash
+uv run python -m phaedrus.worker
 ```
 
 Twilio has to reach the server over HTTPS. Point `PUBLIC_BASE_URL` at that public

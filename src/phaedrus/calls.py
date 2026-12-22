@@ -17,6 +17,11 @@ class CallSession:
     stream_sid: str
     call_sid: str
     call_id: UUID
+    caller_id: UUID | None = None
+    # "inbound": they phoned us. "outbound": we are calling them back.
+    direction: str = "inbound"
+    # The earlier call an outbound call continues.
+    follows_call_id: UUID | None = None
     # True when this stream replaces one that died mid-call.
     resumed: bool = False
 

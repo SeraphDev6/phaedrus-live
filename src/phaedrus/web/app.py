@@ -1,4 +1,4 @@
-"""HTTP and WebSocket endpoints (SPEC section 8). Phase 1: inbound calls."""
+"""HTTP and WebSocket endpoints (SPEC section 8)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from phaedrus.calls import CallRunner, CallSession
 from phaedrus.config import Settings, get_settings
 from phaedrus.db.crypto import PhoneVault
 from phaedrus.db.repo import Repo
+from phaedrus.telephony import Dialer, TwilioDialer
 from phaedrus.web import twiml
 
 _START_TIMEOUT_SECS = 10.0
@@ -30,9 +31,14 @@ async def _default_runner(session: CallSession, settings: Settings, repo: Repo) 
     await run_call(session, settings, repo)
 
 
-def create_app(settings: Settings | None = None, call_runner: CallRunner | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    call_runner: CallRunner | None = None,
+    dialer: Dialer | None = None,
+) -> FastAPI:
     settings = settings or get_settings()
     runner = call_runner or _default_runner
+    dialer = dialer or TwilioDialer(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -116,6 +122,35 @@ def create_app(settings: Settings | None = None, call_runner: CallRunner | None 
         )
         return await stream_twiml(repo, call_id, resumed=False)
 
+    @app.post("/voice/outbound")
+    async def voice_outbound(
+        request: Request, call_id: UUID, form: dict[str, str] = Depends(twilio_form)
+    ):
+        """A call we placed has been answered."""
+        repo: Repo = request.app.state.repo
+        call = await repo.get_call(call_id)
+        if call is None or call.direction != "outbound":
+            raise HTTPException(status_code=404)
+        # Usually stored already by the worker. This webhook can win the race.
+        await repo.set_twilio_sid(call.id, form["CallSid"])
+        if full(request.app):
+            await repo.close_call(form["CallSid"], "failed")
+            return xml(twiml.say_and_hang_up(twiml.CALLBACK_BUSY))
+        return await stream_twiml(repo, call.id, resumed=False)
+
+    @app.post("/voice/amd")
+    async def voice_amd(request: Request, form: dict[str, str] = Depends(twilio_form)):
+        """Twilio's verdict on who answered. Voicemail: hang up, leave no message."""
+        answered_by = form.get("AnsweredBy", "")
+        if answered_by.startswith("machine") or answered_by == "fax":
+            call_sid = form["CallSid"]
+            await request.app.state.repo.close_call(call_sid, "missed", answered_by=answered_by)
+            try:
+                await dialer.hang_up(call_sid)
+            except Exception:
+                logger.exception("could not hang up on voicemail for {}", call_sid)
+        return Response(status_code=204)
+
     @app.post("/voice/resume")
     async def voice_resume(request: Request, form: dict[str, str] = Depends(twilio_form)):
         """Our audio stream died but the caller is still on the line. Reconnect once."""
@@ -129,11 +164,13 @@ def create_app(settings: Settings | None = None, call_runner: CallRunner | None 
 
     @app.post("/voice/status")
     async def voice_status(request: Request, form: dict[str, str] = Depends(twilio_form)):
+        repo: Repo = request.app.state.repo
         status = form.get("CallStatus", "")
-        if status in ("completed", "busy", "failed", "no-answer", "canceled"):
-            await request.app.state.repo.close_call(
-                form["CallSid"], "completed" if status == "completed" else "failed"
-            )
+        if status == "completed":
+            await repo.close_call(form["CallSid"], "completed")
+        elif status in ("busy", "failed", "no-answer", "canceled"):
+            # No retry. The next scheduled call happens as normal.
+            await repo.close_unanswered(form["CallSid"])
         return Response(status_code=204)
 
     @app.websocket("/voice/stream")
@@ -202,10 +239,16 @@ async def _admit(repo: Repo, ws: WebSocket, start: dict) -> CallSession | None:
         return None
     if not await repo.redeem_stream_token(call_id=call_id, twilio_sid=call_sid, token=token):
         return None
+    call = await repo.get_call(call_id)
+    if call is None:
+        return None
     return CallSession(
         websocket=ws,
         stream_sid=stream_sid,
         call_sid=call_sid,
         call_id=call_id,
+        caller_id=call.caller_id,
+        direction=call.direction,
+        follows_call_id=call.follows_call_id,
         resumed=custom.get("resumed") == "1",
     )

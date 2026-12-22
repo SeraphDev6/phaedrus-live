@@ -31,9 +31,22 @@ def runner():
     return Runner()
 
 
+class Dialer:
+    def __init__(self):
+        self.hung_up: list[str] = []
+
+    async def hang_up(self, twilio_sid):
+        self.hung_up.append(twilio_sid)
+
+
 @pytest.fixture
-def client(settings, runner):
-    with TestClient(create_app(settings, call_runner=runner)) as client:
+def dialer():
+    return Dialer()
+
+
+@pytest.fixture
+def client(settings, runner, dialer):
+    with TestClient(create_app(settings, call_runner=runner, dialer=dialer)) as client:
         client.settings = settings
         yield client
 
@@ -46,6 +59,21 @@ def post(client, path, form, *, sign=True):
             client.settings.public_base_url + path, form
         )
     return client.post(path, data=form, headers=headers)
+
+
+def outbound_call(client) -> str:
+    """A call the worker has queued but Twilio hasn't reported on. Returns its id."""
+
+    async def make():
+        async with client.app.state.repo.pool.acquire() as conn:
+            caller_id = await client.app.state.repo.upsert_caller("+12125550100")
+            return await conn.fetchval(
+                "insert into calls (dial_key, caller_id, kind, direction, status) "
+                "values ('callback:x', $1, 'lesson', 'outbound', 'queued') returning id",
+                caller_id,
+            )
+
+    return str(client.portal.call(make))
 
 
 def inbound(client, sid="CA1", phone="+15555550100"):
@@ -213,3 +241,48 @@ def test_status_callback_closes_the_call(client):
     form = {"CallSid": "CA1", "CallStatus": "no-answer"}
     assert post(client, "/voice/status", form).status_code == 204
     assert call_status(client.settings) == "failed"
+
+
+# --- calls we place --------------------------------------------------------------------
+
+
+def test_an_answered_callback_is_handed_to_the_stream(client, runner):
+    call_id = outbound_call(client)
+    path = f"/voice/outbound?call_id={call_id}"
+    assert post(client, path, {"CallSid": "CAout"}, sign=False).status_code == 403
+
+    body = post(client, path, {"CallSid": "CAout"}).text
+    parameters = stream_parameters(body)
+    assert parameters["call_id"] == call_id
+
+    with client.websocket_connect("/voice/stream") as ws:
+        ws.send_text(start_message("CAout", parameters))
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    session = runner.sessions[0]
+    assert session.direction == "outbound" and session.caller_id is not None
+
+
+def test_outbound_webhook_for_an_inbound_or_unknown_call_is_refused(client):
+    inbound(client)
+    unknown = "/voice/outbound?call_id=00000000-0000-0000-0000-000000000000"
+    assert post(client, unknown, {"CallSid": "CAx"}).status_code == 404
+
+
+def test_voicemail_is_hung_up_on_and_marked_missed(client, dialer):
+    call_id = outbound_call(client)
+    post(client, f"/voice/outbound?call_id={call_id}", {"CallSid": "CAout"})
+
+    post(client, "/voice/amd", {"CallSid": "CAout", "AnsweredBy": "human"})
+    assert dialer.hung_up == []
+
+    post(client, "/voice/amd", {"CallSid": "CAout", "AnsweredBy": "machine_start"})
+    assert dialer.hung_up == ["CAout"]
+    assert call_status(client.settings, "CAout") == "missed"
+
+
+def test_no_answer_is_a_miss(client):
+    call_id = outbound_call(client)
+    post(client, f"/voice/outbound?call_id={call_id}", {"CallSid": "CAout"})
+    post(client, "/voice/status", {"CallSid": "CAout", "CallStatus": "no-answer"})
+    assert call_status(client.settings, "CAout") == "missed"

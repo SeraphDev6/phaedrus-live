@@ -17,7 +17,15 @@ MAX_WORDS_PER_TURN = 45
 class Situation:
     cue: Cue = Cue.ANSWER
     agent_name: str = "Phaedrus"
+    # Whether we are able and allowed to phone this caller.
     callbacks_enabled: bool = False
+    # "onboarding": they phoned us. "callback": we are phoning them, as they asked.
+    call: str = "onboarding"
+
+
+def callback_greeting(agent_name: str) -> str:
+    """The first thing someone hears when we call. Says who and what is calling."""
+    return f"Hey, it's {agent_name}, the AI you asked to call you back. Is now a good time?"
 
 
 def greeting(agent_name: str) -> str:
@@ -57,6 +65,42 @@ def time_is_up(agent_name: str) -> str:
 # the caller's words. Shown to the model, never spoken.
 SILENCE_NOTE = "[The caller has said nothing for a while.]"
 RECONNECTED_NOTE = "[The line dropped and has just reconnected.]"
+CALLBACK_NOTE = (
+    "[That call ended. This is a new call: you have just phoned them back, as they asked.]"
+)
+
+# The actions the Talker can take. The pipeline attaches the code that runs them.
+SCHEDULE_CALLBACK = "schedule_callback"
+STOP_CALLING = "stop_calling"
+
+
+def tools(max_minutes: int) -> list[dict]:
+    return [
+        {
+            "name": SCHEDULE_CALLBACK,
+            "description": (
+                "Arrange to phone the caller back. Use it only after they have clearly "
+                "said yes to a callback in their last turn."
+            ),
+            "properties": {
+                "minutes_from_now": {
+                    "type": "integer",
+                    "description": f"How many minutes from now to call, from 1 to {max_minutes}.",
+                }
+            },
+            "required": ["minutes_from_now"],
+        },
+        {
+            "name": STOP_CALLING,
+            "description": (
+                "Cancel every future call to this person, for good. Use it when they "
+                "ask you to stop calling."
+            ),
+            "properties": {},
+            "required": [],
+        },
+    ]
+
 
 _RULES = f"""\
 How you talk, every turn:
@@ -96,11 +140,35 @@ would, and point them to emergency services or a crisis line.
 - If they want to stop, let them. No guilt."""
 
 
+_ACTIONS = f"""\
+Actions: when they agree to a callback, use {SCHEDULE_CALLBACK} before you say anything \
+else, then repeat the time back and say goodbye. If they ask you to stop calling, use \
+{STOP_CALLING}, confirm that every future call is cancelled, and say goodbye. Never say \
+a call is arranged or cancelled unless the action succeeded."""
+
+
+def _callback_shape() -> str:
+    return f"""\
+This call: you phoned them, because on an earlier call they asked you to. That earlier \
+conversation is above. You've just said who you are and asked if it's a good time.
+1. If it isn't a good time, offer to try again later, arrange it if they want, and go. \
+No guilt.
+2. If it is, open with something they actually said last time, in their words, and the \
+gap in it. Then keep working on that idea, one question at a time, with them explaining.
+3. When the idea is landing, ask them for the whole thing in one go. Then say plainly \
+what is solid and what is still shaky.
+You have no prepared material beyond the earlier conversation. Don't pretend otherwise.
+
+{_ACTIONS}"""
+
+
 def _call_shape(s: Situation) -> str:
+    if s.call == "callback":
+        return _callback_shape()
     if s.callbacks_enabled:
         wrap = (
-            "4. Offer to put a proper lesson together and call them back in five minutes, "
-            "or on a regular schedule. If they agree, repeat the time back and say goodbye."
+            "4. Then offer: want me to put a proper one together and call you back in "
+            "five minutes?\n\n" + _ACTIONS
         )
     else:
         wrap = (

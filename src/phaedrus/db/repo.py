@@ -1,17 +1,41 @@
-"""Everything the app asks of Postgres in Phase 1."""
+"""Everything the app asks of Postgres, apart from the job queue."""
 
 from __future__ import annotations
 
 import hashlib
 import secrets
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 import asyncpg
 
 from phaedrus.db.crypto import PhoneVault
 
-_ENDED = ("completed", "failed", "turned_away")
+_ENDED = ("completed", "failed", "turned_away", "missed")
+
+
+@dataclass(frozen=True)
+class Caller:
+    id: UUID
+    phone: str
+    opted_out: bool
+    paused: bool
+
+
+@dataclass(frozen=True)
+class Call:
+    id: UUID
+    caller_id: UUID
+    kind: str
+    direction: str
+    status: str
+    twilio_sid: str | None
+    follows_call_id: UUID | None
+    dial_started_at: datetime | None
+
+
+_CALL = "id, caller_id, kind, direction, status, twilio_sid, follows_call_id, dial_started_at"
 
 
 @dataclass(frozen=True)
@@ -32,6 +56,10 @@ class Repo:
         self._pool = pool
         self._vault = vault
 
+    @property
+    def pool(self) -> asyncpg.Pool:
+        return self._pool
+
     async def ping(self) -> None:
         await self._pool.fetchval("select 1")
 
@@ -44,6 +72,54 @@ class Repo:
             "returning id",
             self._vault.encrypt(phone),
             self._vault.hash(phone),
+        )
+
+    async def get_caller(self, caller_id: UUID) -> Caller | None:
+        row = await self._pool.fetchrow(
+            "select id, phone_encrypted, opted_out_at, paused_at from callers where id = $1",
+            caller_id,
+        )
+        if row is None:
+            return None
+        return Caller(
+            id=row["id"],
+            phone=self._vault.decrypt(row["phone_encrypted"]),
+            opted_out=row["opted_out_at"] is not None,
+            paused=row["paused_at"] is not None,
+        )
+
+    async def opt_out(self, caller_id: UUID) -> None:
+        """ "Stop calling me." Kept for good, so we never call this number again."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "update callers set opted_out_at = coalesce(opted_out_at, now()) where id = $1",
+                caller_id,
+            )
+            await conn.execute(
+                "update consents set revoked_at = now() "
+                "where caller_id = $1 and revoked_at is null",
+                caller_id,
+            )
+
+    # --- consent ---
+
+    async def record_consent(
+        self, *, caller_id: UUID, kind: str, words: str, call_id: UUID
+    ) -> None:
+        await self._pool.execute(
+            "insert into consents (caller_id, kind, words, call_id) values ($1, $2, $3, $4)",
+            caller_id,
+            kind,
+            words,
+            call_id,
+        )
+
+    async def has_consent(self, caller_id: UUID, kind: str) -> bool:
+        return await self._pool.fetchval(
+            "select exists (select 1 from consents "
+            "where caller_id = $1 and kind = $2 and revoked_at is null)",
+            caller_id,
+            kind,
         )
 
     async def calls_in_last_day(self, caller_id: UUID) -> int:
@@ -76,6 +152,45 @@ class Repo:
             kind,
             direction,
             status,
+        )
+
+    async def get_call(self, call_id: UUID) -> Call | None:
+        row = await self._pool.fetchrow(f"select {_CALL} from calls where id = $1", call_id)
+        return Call(**dict(row)) if row else None
+
+    async def begin_outbound_call(
+        self, *, dial_key: str, caller_id: UUID, follows_call_id: UUID | None
+    ) -> Call:
+        """The row for a call we are about to place. One per key, however often it is asked for."""
+        row = await self._pool.fetchrow(
+            "insert into calls (dial_key, caller_id, kind, direction, status, follows_call_id) "
+            "values ($1, $2, 'lesson', 'outbound', 'queued', $3) "
+            "on conflict (dial_key) do update set dial_key = excluded.dial_key "
+            f"returning {_CALL}",
+            dial_key,
+            caller_id,
+            follows_call_id,
+        )
+        return Call(**dict(row))
+
+    async def mark_dial_started(self, call_id: UUID) -> None:
+        await self._pool.execute("update calls set dial_started_at = now() where id = $1", call_id)
+
+    async def set_twilio_sid(self, call_id: UUID, twilio_sid: str) -> None:
+        await self._pool.execute(
+            "update calls set twilio_sid = $2, "
+            "status = case when status = 'queued' then 'ringing' else status end "
+            "where id = $1 and twilio_sid is null",
+            call_id,
+            twilio_sid,
+        )
+
+    async def abandon_call(self, call_id: UUID) -> None:
+        """A call we could not confirm was ever placed."""
+        await self._pool.execute(
+            "update calls set status = 'failed', ended_at = now() "
+            "where id = $1 and ended_at is null",
+            call_id,
         )
 
     async def issue_stream_token(self, call_id: UUID, ttl_secs: int) -> str:
@@ -120,14 +235,27 @@ class Repo:
             "update calls set disclosed_at = coalesce(disclosed_at, now()) where id = $1", call_id
         )
 
-    async def close_call(self, twilio_sid: str, status: str) -> None:
+    async def close_call(
+        self, twilio_sid: str, status: str, *, answered_by: str | None = None
+    ) -> None:
         """Record how a call ended. The first ending recorded wins."""
         assert status in _ENDED
         await self._pool.execute(
-            "update calls set status = $2, ended_at = now() "
+            "update calls set status = $2, ended_at = now(), "
+            "answered_by = coalesce($3, answered_by) "
             "where twilio_sid = $1 and ended_at is null",
             twilio_sid,
             status,
+            answered_by,
+        )
+
+    async def close_unanswered(self, twilio_sid: str) -> None:
+        """Twilio says the call never connected. For a call we placed, that is a miss."""
+        await self._pool.execute(
+            "update calls set ended_at = now(), "
+            "status = case when direction = 'outbound' then 'missed' else 'failed' end "
+            "where twilio_sid = $1 and ended_at is null",
+            twilio_sid,
         )
 
     # --- turns ---
