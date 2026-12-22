@@ -105,6 +105,12 @@ def create_app(
         turned_away = None
         if full(request.app):
             turned_away = twiml.BUSY
+        elif await repo.spent_today_usd() >= settings.daily_spend_cap_usd:
+            # The owner's alert. Critical, so it stands out in the logs.
+            logger.critical(
+                "daily spend cap of ${} reached; turning callers away", settings.daily_spend_cap_usd
+            )
+            turned_away = twiml.SPEND_CAP
         elif await repo.calls_in_last_day(caller_id) >= settings.max_calls_per_number_per_day:
             turned_away = twiml.DAILY_LIMIT
         if turned_away:

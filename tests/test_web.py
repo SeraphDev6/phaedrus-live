@@ -4,51 +4,8 @@ import re
 
 import asyncpg
 import pytest
-from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from twilio.request_validator import RequestValidator
-
-from phaedrus.calls import CallSession
-from phaedrus.web.app import create_app
-
-
-class Runner:
-    """Stands in for the voice pipeline."""
-
-    def __init__(self):
-        self.sessions: list[CallSession] = []
-        self.fail = False
-
-    async def __call__(self, session, settings, repo):
-        self.sessions.append(session)
-        if self.fail:
-            raise RuntimeError("pipeline died")
-        await repo.add_turn(call_id=session.call_id, speaker="agent", text="Hi.")
-
-
-@pytest.fixture
-def runner():
-    return Runner()
-
-
-class Dialer:
-    def __init__(self):
-        self.hung_up: list[str] = []
-
-    async def hang_up(self, twilio_sid):
-        self.hung_up.append(twilio_sid)
-
-
-@pytest.fixture
-def dialer():
-    return Dialer()
-
-
-@pytest.fixture
-def client(settings, runner, dialer):
-    with TestClient(create_app(settings, call_runner=runner, dialer=dialer)) as client:
-        client.settings = settings
-        yield client
 
 
 def post(client, path, form, *, sign=True):

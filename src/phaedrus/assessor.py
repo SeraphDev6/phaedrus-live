@@ -6,7 +6,7 @@ Runs off the hot path. If it is late or fails, the call carries on without it.
 
 from __future__ import annotations
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, RunUsage
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
@@ -70,6 +70,11 @@ async def assess(
     conversation: list[tuple[str, str]],
     target_id: str,
     latest: str,
+    *,
+    usage: RunUsage | None = None,
 ) -> Assessment:
-    result = await assessor.run(assessment_request(lesson_map, conversation, target_id, latest))
+    """Grade one turn. Tokens used are added to `usage` when given."""
+    result = await assessor.run(
+        assessment_request(lesson_map, conversation, target_id, latest), usage=usage
+    )
     return result.output

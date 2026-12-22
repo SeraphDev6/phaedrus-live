@@ -32,5 +32,8 @@ DAILY_LIMIT = (
     "Thanks for calling. That's the limit of calls from this number for today. "
     "Please call again tomorrow."
 )
+SPEND_CAP = (
+    "Thanks for calling. I've taken all the calls I can for today. Please try again tomorrow."
+)
 CALLBACK_BUSY = "Sorry, I can't talk right now after all. Call me back whenever you like."
 DROPPED = "Sorry, I've lost the connection on my end. Please call back in a few minutes."

@@ -9,6 +9,7 @@ Settings here follow SPEC section 6. They are first guesses to tune in a car.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -44,6 +45,7 @@ from phaedrus.calls import CallSession
 from phaedrus.config import Settings
 from phaedrus.core import talker
 from phaedrus.core.calling import can_call_back
+from phaedrus.core.costs import Usage, cost_of
 from phaedrus.core.lesson import Assessment, LessonMap, check_assessment
 from phaedrus.core.progress import LessonProgress
 from phaedrus.core.turn_state import Cue, Timing, TurnStateMachine, words
@@ -52,6 +54,7 @@ from phaedrus.db.repo import Repo, Turn
 from phaedrus.transcript import TranscriptRecorder
 from phaedrus.voice.gate import TurnGate
 from phaedrus.voice.tools import CallActions
+from phaedrus.voice.usage import UsageMeter
 from phaedrus.worker import BUILD_MAP, PLACE_CALL
 
 PHONE_SAMPLE_RATE = 8000
@@ -138,6 +141,7 @@ def build_worker(
     progress: LessonProgress | None = None,
     grade: Grader | None = None,
     on_assessment: Callable[[Assessment], Awaitable[None]] | None = None,
+    usage: Usage | None = None,
 ) -> tuple[PipelineWorker, TurnGate]:
     """Wire up one call's pipeline. Makes no network calls until it is run.
 
@@ -305,16 +309,19 @@ def build_worker(
             enable_metrics=True,
             enable_usage_metrics=True,
         ),
-        observers=[latency],
+        observers=[latency, UsageMeter(usage or Usage())],
     )
     return worker, gate
 
 
 async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None:
     """Hold the conversation. Returns when the call is over."""
+    from pydantic_ai import RunUsage
+
     from phaedrus import assessor
 
     outbound = session.direction == "outbound"
+    usage, assessor_usage, started = Usage(outbound=outbound), RunUsage(), time.monotonic()
     jobs = Jobs(repo.pool)
     state = CallState()
     this_call = await repo.list_turns(session.call_id) if session.resumed else []
@@ -364,7 +371,9 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
         grader = assessor.build_assessor(assessor.assessor_model(settings))
 
         async def grade(conversation, target_id, latest):
-            return await assessor.assess(grader, progress.map, conversation, target_id, latest)
+            return await assessor.assess(
+                grader, progress.map, conversation, target_id, latest, usage=assessor_usage
+            )
 
     async def on_assessment(assessment: Assessment) -> None:
         await repo.add_assessment(
@@ -390,6 +399,7 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
         progress=progress,
         grade=grade,
         on_assessment=on_assessment,
+        usage=usage,
     )
 
     @transport.event_handler("on_client_connected")
@@ -430,6 +440,21 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
         for timer in timers:
             timer.cancel()
         await recorder.close()
+        usage.call_seconds = time.monotonic() - started
+        usage.assessor_input_tokens = assessor_usage.input_tokens
+        usage.assessor_output_tokens = assessor_usage.output_tokens
+        cost = cost_of(usage, settings.rates)
+        logger.info(
+            "call {} cost about {:.1f} cents (Twilio {:.1f}, speech {:.1f}, models {:.1f})",
+            session.call_sid,
+            cost.total,
+            cost.twilio,
+            cost.speech,
+            cost.model,
+        )
+        await repo.record_cost(
+            session.call_id, twilio=cost.twilio, speech=cost.speech, model=cost.model
+        )
 
     if progress:
         await after_lesson(session, settings, repo, jobs, state, progress, may_call=may_call)

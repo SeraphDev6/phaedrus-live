@@ -4,9 +4,11 @@ import os
 import asyncpg
 import pytest
 from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
 
 from phaedrus.config import Settings
 from phaedrus.db.migrate import migrate
+from phaedrus.web.app import create_app
 
 # Tests that touch Postgres need a database they are allowed to wipe.
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
@@ -42,3 +44,42 @@ def settings(database_url) -> Settings:
         max_concurrent_calls=2,
         max_calls_per_number_per_day=3,
     )
+
+
+class Runner:
+    """Stands in for the voice pipeline."""
+
+    def __init__(self):
+        self.sessions: list = []
+        self.fail = False
+
+    async def __call__(self, session, settings, repo):
+        self.sessions.append(session)
+        if self.fail:
+            raise RuntimeError("pipeline died")
+        await repo.add_turn(call_id=session.call_id, speaker="agent", text="Hi.")
+
+
+@pytest.fixture
+def runner():
+    return Runner()
+
+
+class Dialer:
+    def __init__(self):
+        self.hung_up: list[str] = []
+
+    async def hang_up(self, twilio_sid):
+        self.hung_up.append(twilio_sid)
+
+
+@pytest.fixture
+def dialer():
+    return Dialer()
+
+
+@pytest.fixture
+def client(settings, runner, dialer):
+    with TestClient(create_app(settings, call_runner=runner, dialer=dialer)) as client:
+        client.settings = settings
+        yield client

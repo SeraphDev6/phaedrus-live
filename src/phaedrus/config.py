@@ -10,6 +10,8 @@ from functools import lru_cache
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from phaedrus.core.costs import Rates
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -48,6 +50,11 @@ class Settings(BaseSettings):
     talker_model: str = "claude-haiku-5-5"
     talker_max_tokens: int = 200
     assessor_model: str = "claude-sonnet-5-6"
+    # The other Talker candidate in the bake-off (SPEC section 12).
+    groq_api_key: str = ""
+    groq_talker_model: str = "openai/gpt-oss-120b"
+    # Plays the simulated callers in the harness. Never used on a call.
+    harness_caller_model: str = "claude-sonnet-5-6"
     tts_voice: str = "en-US-AndrewNeural"
     # Synthesize at 16 kHz and convert to phone audio on the way out. At 8 kHz
     # Pipecat 1.19 falls back to an approximation for where each later sentence's
@@ -89,8 +96,34 @@ class Settings(BaseSettings):
     max_call_minutes: float = 15.0
     max_calls_per_number_per_day: int = 8
     stream_token_ttl_secs: int = 60
+    # When today's calls (UTC) have cost this much, new callers hear a short
+    # apology and no callbacks are placed.
+    daily_spend_cap_usd: float = 25.0
+
+    # --- rates, in US dollars. ESTIMATES: check them against your invoices. ---
+    rate_twilio_inbound_per_minute: float = 0.0125
+    rate_twilio_outbound_per_minute: float = 0.018
+    rate_stt_per_hour: float = 1.0
+    rate_tts_per_million_characters: float = 15.0
+    rate_talker_input_per_million_tokens: float = 1.0
+    rate_talker_output_per_million_tokens: float = 5.0
+    rate_assessor_input_per_million_tokens: float = 3.0
+    rate_assessor_output_per_million_tokens: float = 15.0
     # How long a deploy waits for live calls to finish before restarting anyway.
     drain_timeout_secs: float = Field(default=16 * 60)
+
+    @property
+    def rates(self) -> Rates:
+        return Rates(
+            twilio_inbound_per_minute=self.rate_twilio_inbound_per_minute,
+            twilio_outbound_per_minute=self.rate_twilio_outbound_per_minute,
+            stt_per_hour=self.rate_stt_per_hour,
+            tts_per_million_characters=self.rate_tts_per_million_characters,
+            talker_input_per_million_tokens=self.rate_talker_input_per_million_tokens,
+            talker_output_per_million_tokens=self.rate_talker_output_per_million_tokens,
+            assessor_input_per_million_tokens=self.rate_assessor_input_per_million_tokens,
+            assessor_output_per_million_tokens=self.rate_assessor_output_per_million_tokens,
+        )
 
     @property
     def stream_url(self) -> str:

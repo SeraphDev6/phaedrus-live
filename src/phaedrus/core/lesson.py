@@ -186,11 +186,15 @@ def check_assessment(
 ) -> Assessment | None:
     """Return the assessment if it can be trusted, adjusted where the rules say so.
 
+    - "Untested" means the turn said nothing about any idea ("hang on", small
+      talk). There is nothing to keep, and it must not wipe what is already known.
     - Both idea ids must be in the map.
     - The evidence must be words the caller actually said. If not, discard it.
     - An idea can't become solid in the call where the agent told it to them.
       Repeating what you just heard isn't understanding.
     """
+    if assessment.state is Understanding.untested:
+        return None
     if lesson_map.idea(assessment.idea_id) is None:
         return None
     if lesson_map.idea(assessment.next_idea_id) is None:

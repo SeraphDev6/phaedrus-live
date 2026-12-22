@@ -32,7 +32,10 @@ real outbound calls, or how well the maps and grading come out is proven.
 | Memory that stays small: lessons run from the map, the grading, and the caller's own words kept per idea, never from old transcripts | Written and tested |
 | Quoting the caller back, from any call | Written and tested up to the Talker's instructions. Never heard |
 | A dropped lesson is called back once at the same idea | Written and tested with a stand-in for Twilio |
-| Recurring schedules, "delete my data", texts, the harness, the landing page | Not started |
+| Text harness: six simulated callers, the five metrics scored against what was planted, blind hand-label export, optional outside grader, Haiku and Groq candidates | Written and tested with stand-ins. **No real numbers yet** |
+| Cost per call (Twilio, speech, models) and a daily spend cap | Written and tested. The rates are estimates to check against invoices |
+| Audio turn-taking harness (40 recorded clips), the bake-off itself, tuning | Not started. Needs recordings and real calls |
+| Recurring schedules, "delete my data", texts, the landing page | Not started |
 
 ## How it is laid out
 
@@ -78,6 +81,29 @@ uv run python -m phaedrus.worker
 Twilio has to reach the server over HTTPS. Point `PUBLIC_BASE_URL` at that public
 address, and set the number's voice webhook to `POST {PUBLIC_BASE_URL}/voice/inbound`
 and its status callback to `POST {PUBLIC_BASE_URL}/voice/status`.
+
+## The harness
+
+Runs the real Talker rules, turn states, Assessor and code checks against simulated
+callers, with no phone. It needs `ANTHROPIC_API_KEY` (and `GROQ_API_KEY` for the
+second candidate), and it spends real money on model calls.
+
+```bash
+uv run python -m phaedrus.harness run --talker both --runs 3
+```
+
+Then label turns yourself, without seeing which model produced them:
+
+```bash
+uv run python -m phaedrus.harness labels
+```
+
+```bash
+uv run python -m phaedrus.harness agreement
+```
+
+Results land in `harness_out/`. Put `report.md` here when there are real numbers,
+including the ones that miss.
 
 ## Tests
 

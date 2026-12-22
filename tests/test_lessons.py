@@ -129,6 +129,13 @@ def test_an_assessment_with_invented_evidence_is_discarded():
     assert check_assessment(graded(), a_map(), SAID) == graded()
 
 
+def test_a_turn_that_says_nothing_about_the_idea_changes_nothing():
+    assert (
+        check_assessment(graded(state="untested", quote="something about the bank"), a_map(), SAID)
+        is None
+    )
+
+
 def test_repeating_what_you_were_just_told_is_not_solid():
     checked = check_assessment(graded(state="solid", was_told=True, gap=""), a_map(), SAID)
     assert checked.state is Understanding.shaky and checked.gap == TOLD_NOT_TESTED

@@ -387,3 +387,28 @@ class Repo:
         await self._pool.execute(
             "update calls set resume_idea_id = $2 where id = $1", call_id, idea_id
         )
+
+    # --- cost ---
+
+    async def record_cost(
+        self, call_id: UUID, *, twilio: float, speech: float, model: float
+    ) -> None:
+        """What one stretch of a call cost, in cents. Adds up across a reconnect."""
+        await self._pool.execute(
+            "update calls set cost_twilio_cents = coalesce(cost_twilio_cents, 0) + $2, "
+            "cost_speech_cents = coalesce(cost_speech_cents, 0) + $3, "
+            "cost_model_cents = coalesce(cost_model_cents, 0) + $4 where id = $1",
+            call_id,
+            twilio,
+            speech,
+            model,
+        )
+
+    async def spent_today_usd(self) -> float:
+        """What calls started today (UTC) have cost so far."""
+        cents = await self._pool.fetchval(
+            "select coalesce(sum(coalesce(cost_twilio_cents, 0) + coalesce(cost_speech_cents, 0) "
+            "+ coalesce(cost_model_cents, 0)), 0) from calls "
+            "where started_at >= date_trunc('day', now() at time zone 'utc') at time zone 'utc'"
+        )
+        return float(cents) / 100

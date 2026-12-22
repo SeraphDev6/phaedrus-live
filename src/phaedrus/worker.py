@@ -95,6 +95,9 @@ async def place_call(job: Job, *, repo: Repo, dialer: Dialer, settings: Settings
         return "skipped: not a US or Canada number"
     if not can_start_lesson(payments_enabled=settings.payments_enabled):
         return "skipped: lesson not allowed"
+    if await repo.spent_today_usd() >= settings.daily_spend_cap_usd:
+        logger.critical("daily spend cap of ${} reached; not calling", settings.daily_spend_cap_usd)
+        return "skipped: daily spend cap reached"
 
     follows, topic = job.payload.get("follows_call_id"), job.payload.get("topic_id")
     call = await repo.begin_outbound_call(
