@@ -14,7 +14,7 @@ from phaedrus.config import Settings
 from phaedrus.core import talker
 from phaedrus.db.jobs import Jobs
 from phaedrus.db.repo import Repo
-from phaedrus.worker import PLACE_CALL
+from phaedrus.worker import BUILD_MAP, PLACE_CALL
 
 
 class CallActions:
@@ -25,20 +25,22 @@ class CallActions:
         settings: Settings,
         repo: Repo,
         jobs: Jobs,
-        last_caller_words: Callable[[], str],
+        caller_words: Callable[[], list[str]],
         on_call_should_end: Callable[[], None],
     ):
         """
         Args:
-            last_caller_words: What the caller said in their latest turn. This, not
-                anything the model reports, is stored as the words of consent.
+            caller_words: Each thing the caller has said on this call, in order. The
+                last one, not anything the model reports, is stored as the words of
+                consent. All of them become the topic's baseline.
             on_call_should_end: Called once the call should end after the next reply.
         """
         self._session = session
         self._settings = settings
         self._repo = repo
         self._jobs = jobs
-        self._last_caller_words = last_caller_words
+        self._caller_words = caller_words
+        self._topic_id = session.topic_id
         self._on_call_should_end = on_call_should_end
 
     def schema(self) -> ToolsSchema:
@@ -52,15 +54,33 @@ class CallActions:
         llm.register_function(talker.SCHEDULE_CALLBACK, self._schedule_callback)
         llm.register_function(talker.STOP_CALLING, self._stop_calling)
 
-    async def schedule_callback(self, minutes_from_now: object) -> dict:
+    async def schedule_callback(self, minutes_from_now: object, topic: object = None) -> dict:
         try:
             minutes = int(minutes_from_now)
         except (TypeError, ValueError):
             minutes = 5
         minutes = max(1, min(minutes, self._settings.callback_max_minutes))
-        words = self._last_caller_words()
-        if not words:
+        said = self._caller_words()
+        if not said:
             return {"arranged": False, "reason": "They haven't agreed out loud yet. Ask first."}
+        words = said[-1]
+
+        if self._topic_id is None:
+            # First time: name the topic, keep what they said about it, and start on a map.
+            self._topic_id = await self._repo.create_topic(
+                caller_id=self._session.caller_id,
+                title=str(topic or "").strip() or "what we talked about",
+                baseline=" ".join(said),
+                call_id=self._session.call_id,
+            )
+            topic_id = self._topic_id
+            await self._jobs.enqueue(
+                BUILD_MAP,
+                {"topic_id": str(topic_id), "call_id": str(self._session.call_id)},
+                delay_secs=0,
+                idempotency_key=f"map:{topic_id}:starter",
+            )
+        topic_id = self._topic_id
 
         await self._repo.record_consent(
             caller_id=self._session.caller_id,
@@ -73,6 +93,7 @@ class CallActions:
             {
                 "caller_id": str(self._session.caller_id),
                 "follows_call_id": str(self._session.call_id),
+                "topic_id": str(topic_id),
             },
             delay_secs=minutes * 60,
             # One callback per call, however many times the model asks.
@@ -102,7 +123,9 @@ class CallActions:
 
     async def _schedule_callback(self, params: FunctionCallParams) -> None:
         await params.result_callback(
-            await self.schedule_callback(params.arguments.get("minutes_from_now"))
+            await self.schedule_callback(
+                params.arguments.get("minutes_from_now"), params.arguments.get("topic")
+            )
         )
 
     async def _stop_calling(self, params: FunctionCallParams) -> None:

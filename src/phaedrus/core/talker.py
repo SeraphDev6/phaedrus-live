@@ -21,11 +21,20 @@ class Situation:
     callbacks_enabled: bool = False
     # "onboarding": they phoned us. "callback": we are phoning them, as they asked.
     call: str = "onboarding"
+    # On a lesson call: the map, where they stand, and their own words to quote.
+    lesson_brief: str | None = None
 
 
 def callback_greeting(agent_name: str) -> str:
     """The first thing someone hears when we call. Says who and what is calling."""
     return f"Hey, it's {agent_name}, the AI you asked to call you back. Is now a good time?"
+
+
+def redial_greeting(agent_name: str) -> str:
+    return (
+        f"Hey, it's {agent_name} again, the AI you were just talking to. "
+        "Looks like we got cut off. Want to pick up where we were?"
+    )
 
 
 def greeting(agent_name: str) -> str:
@@ -86,9 +95,15 @@ def tools(max_minutes: int) -> list[dict]:
                 "minutes_from_now": {
                     "type": "integer",
                     "description": f"How many minutes from now to call, from 1 to {max_minutes}.",
-                }
+                },
+                "topic": {
+                    "type": "string",
+                    "description": "What they want to understand, as narrowed on this "
+                    "call, in a few plain words. For example: why bond prices fall when "
+                    "interest rates rise.",
+                },
             },
-            "required": ["minutes_from_now"],
+            "required": ["minutes_from_now", "topic"],
         },
         {
             "name": STOP_CALLING,
@@ -162,7 +177,30 @@ You have no prepared material beyond the earlier conversation. Don't pretend oth
 {_ACTIONS}"""
 
 
+def _lesson_shape(brief: str) -> str:
+    return f"""\
+This call: a lesson. You phoned them, because they asked you to. You've just said who \
+you are and asked if it's a good time. You don't have the old conversations, and you \
+don't need them: what follows holds where they stand and what they said.
+1. If it isn't a good time, offer to try again later, arrange it if they want, and go. \
+No guilt.
+2. If it is, open by saying back something they said before, in their exact words, and \
+name the gap in it. Then ask about that.
+3. Work on one idea at a time, the one marked as being worked on, with them explaining. \
+Whenever something they said earlier bears on the point, on any call, say it back to \
+them exactly. That is how they know you were listening.
+4. Believe the grading below over your own impression of their last answer.
+
+{_ACTIONS}
+
+<lesson>
+{brief}
+</lesson>"""
+
+
 def _call_shape(s: Situation) -> str:
+    if s.lesson_brief:
+        return _lesson_shape(s.lesson_brief)
     if s.call == "callback":
         return _callback_shape()
     if s.callbacks_enabled:

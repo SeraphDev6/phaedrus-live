@@ -74,6 +74,15 @@ class Settings(BaseSettings):
     callback_max_minutes: int = 30
     ring_timeout_secs: int = 25
     worker_poll_secs: float = 1.0
+    # If a lesson call drops, call back once after this long and resume.
+    redial_delay_secs: float = 60.0
+
+    # --- lessons ---
+    # The callback is minutes away, so the first map gets a short budget.
+    starter_map_budget_secs: float = 90.0
+    full_map_budget_secs: float = 240.0
+    # Until callers choose a length. Landing starts at 80% of it.
+    lesson_minutes: float = 10.0
 
     # --- limits (SPEC sections 4 and 9) ---
     max_concurrent_calls: int = 5

@@ -77,18 +77,26 @@ def actions_for(session, settings, repo, jobs, said="Yeah, call me back."):
         settings=settings,
         repo=repo,
         jobs=jobs,
-        last_caller_words=lambda: said,
+        caller_words=lambda: [said] if said else [],
         on_call_should_end=lambda: ended.append(True),
     )
     return actions, ended
 
 
 async def make_due(pool):
-    await pool.execute("update jobs set run_at = now() - interval '1 second', locked_until = null")
+    await pool.execute(
+        "update jobs set run_at = now() - interval '1 second', locked_until = null "
+        "where kind = 'place_call'"
+    )
 
 
 async def work(jobs, repo, dialer, settings) -> bool:
     return await run_once(jobs, repo=repo, dialer=dialer, settings=settings)
+
+
+async def set_maps_aside(pool):
+    """These tests are about calls. Map building has its own."""
+    await pool.execute("update jobs set done_at = now() where kind = 'build_map'")
 
 
 def test_only_us_and_canada_numbers_can_be_called():
@@ -144,12 +152,14 @@ async def test_agreeing_stores_their_words_and_queues_one_call(settings, repo, j
     consent = await pool.fetchrow("select * from consents")
     assert consent["words"] == "Sure, five minutes works."
     assert consent["kind"] == "callback" and consent["call_id"] == session.call_id
-    seconds = await pool.fetchval("select extract(epoch from run_at - now()) from jobs")
+    seconds = await pool.fetchval(
+        "select extract(epoch from run_at - now()) from jobs where kind = 'place_call'"
+    )
     assert 290 < seconds <= 300
 
     # The model asking twice doesn't mean two calls.
     await actions.schedule_callback(5)
-    assert await pool.fetchval("select count(*) from jobs") == 1
+    assert await pool.fetchval("select count(*) from jobs where kind = 'place_call'") == 1
 
 
 async def test_callback_delay_is_kept_within_bounds(settings, repo, jobs, pool):
@@ -172,6 +182,7 @@ async def requested(settings, repo, jobs, pool) -> CallSession:
     session = await onboarding_call(repo)
     actions, _ = actions_for(session, settings, repo, jobs)
     await actions.schedule_callback(5)
+    await set_maps_aside(pool)
     return session
 
 
@@ -262,7 +273,8 @@ async def test_opting_out_after_the_job_was_claimed_still_stops_the_call(
     await make_due(pool)
     assert await work(jobs, repo, dialer, settings)
     assert dialer.dialed == []
-    assert "skipped" in await pool.fetchval("select last_error from jobs")
+    note = await pool.fetchval("select last_error from jobs where kind = 'place_call'")
+    assert "skipped" in note
 
 
 async def test_numbers_outside_the_us_and_canada_are_never_dialed(
@@ -271,6 +283,7 @@ async def test_numbers_outside_the_us_and_canada_are_never_dialed(
     session = await onboarding_call(repo, phone="+442071234567")
     actions, _ = actions_for(session, settings, repo, jobs)
     await actions.schedule_callback(5)
+    await set_maps_aside(pool)
     await make_due(pool)
     await work(jobs, repo, dialer, settings)
     assert dialer.dialed == []

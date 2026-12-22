@@ -51,6 +51,7 @@ class TurnGate(FrameProcessor):
         prompt_for: Callable[[Cue], str],
         line_for: Callable[[Line], str],
         on_caller_turn: Callable[[str], None] | None = None,
+        on_end_call: Callable[[], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
         **kwargs,
     ):
@@ -61,6 +62,7 @@ class TurnGate(FrameProcessor):
             prompt_for: The Talker's instructions for a reply made under this cue.
             line_for: The words of a fixed line.
             on_caller_turn: Called with each caller turn that is kept in the conversation.
+            on_end_call: Called when the gate decides to end the call.
             clock: Monotonic seconds. Replaceable in tests.
         """
         super().__init__(**kwargs)
@@ -69,6 +71,7 @@ class TurnGate(FrameProcessor):
         self._prompt_for = prompt_for
         self._line_for = line_for
         self._on_caller_turn = on_caller_turn
+        self._on_end_call = on_end_call
         self._clock = clock
         # What the caller said in the turn whose context frame is about to arrive.
         self._heard: str | None = None
@@ -135,6 +138,8 @@ class TurnGate(FrameProcessor):
         else:
             return
         if action.end_call:
+            if self._on_end_call:
+                self._on_end_call()
             # Queued behind the speech, so the call ends once it has been played.
             await self.push_frame(EndWorkerFrame(reason="turn state"))
 

@@ -22,6 +22,11 @@ class CallSession:
     direction: str = "inbound"
     # The earlier call an outbound call continues.
     follows_call_id: UUID | None = None
+    topic_id: UUID | None = None
+    # The idea to pick up at, when this call replaces one that dropped.
+    resume_idea_id: str | None = None
+    # True when we are calling back because the last call dropped.
+    redial: bool = False
     # True when this stream replaces one that died mid-call.
     resumed: bool = False
 

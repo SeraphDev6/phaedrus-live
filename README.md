@@ -8,9 +8,10 @@ spot, and works on that. The full design is in [SPEC.md](SPEC.md).
 
 ## Where the build is
 
-Phases 1 and 2 of the spec ("It talks", "It calls back") are written. **Neither
-has been on a real phone yet**, so nothing about audio, turn-taking, latency or
-real outbound calls is proven.
+Phases 1 to 3 of the spec ("It talks", "It calls back", "It remembers and
+pushes") are written. **None of it has been on a real phone yet, and no model or
+speech service has been called**, so nothing about audio, turn-taking, latency,
+real outbound calls, or how well the maps and grading come out is proven.
 
 | Piece | State |
 |---|---|
@@ -26,17 +27,24 @@ real outbound calls is proven.
 | Voicemail: hang up, no message, marked missed. No answer: no retry | Written and tested with a stand-in for Twilio |
 | "Stop calling me" cancels every future call | Written and tested |
 | The Talker using those actions in a live conversation | Never run |
-| Recurring schedules, "delete my data", lesson maps, the Assessor, texts, the harness, the landing page | Not started |
+| Lesson map checks in code: fetched sources only, no cycles, real quotes only, told is not solid | Written and tested |
+| Map builder and Assessor (Pydantic AI, Claude Sonnet) | Written. Tested with stand-in models only |
+| Memory that stays small: lessons run from the map, the grading, and the caller's own words kept per idea, never from old transcripts | Written and tested |
+| Quoting the caller back, from any call | Written and tested up to the Talker's instructions. Never heard |
+| A dropped lesson is called back once at the same idea | Written and tested with a stand-in for Twilio |
+| Recurring schedules, "delete my data", texts, the harness, the landing page | Not started |
 
 ## How it is laid out
 
 ```
 src/phaedrus/
-  core/        Turn states and Talker rules. Imports no vendor code, so the
-               Conversation Relay fallback can reuse it.
+  core/        Turn states, Talker rules, the lesson map and its checks. Imports
+               no vendor code, so the Conversation Relay fallback can reuse it.
   voice/       The Pipecat pipeline. The only package that imports Pipecat.
   web/         FastAPI: Twilio webhooks, the audio WebSocket, graceful stop.
-  db/          Postgres: migrations and queries.
+  db/          Postgres: migrations, queries, the job queue.
+  assessor.py  Grades each caller turn. mapbuilder.py builds lesson maps.
+  worker.py    The second process: builds maps and places calls.
 ```
 
 ## Run it

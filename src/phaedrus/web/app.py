@@ -250,5 +250,8 @@ async def _admit(repo: Repo, ws: WebSocket, start: dict) -> CallSession | None:
         caller_id=call.caller_id,
         direction=call.direction,
         follows_call_id=call.follows_call_id,
+        topic_id=call.topic_id,
+        resume_idea_id=call.resume_idea_id,
+        redial=(call.dial_key or "").startswith("redial:"),
         resumed=custom.get("resumed") == "1",
     )

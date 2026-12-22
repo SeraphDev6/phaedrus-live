@@ -9,7 +9,8 @@ Settings here follow SPEC section 6. They are first guesses to tune in a car.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -43,12 +44,15 @@ from phaedrus.calls import CallSession
 from phaedrus.config import Settings
 from phaedrus.core import talker
 from phaedrus.core.calling import can_call_back
-from phaedrus.core.turn_state import Cue, Timing, TurnStateMachine
+from phaedrus.core.lesson import Assessment, LessonMap, check_assessment
+from phaedrus.core.progress import LessonProgress
+from phaedrus.core.turn_state import Cue, Timing, TurnStateMachine, words
 from phaedrus.db.jobs import Jobs
 from phaedrus.db.repo import Repo, Turn
 from phaedrus.transcript import TranscriptRecorder
 from phaedrus.voice.gate import TurnGate
 from phaedrus.voice.tools import CallActions
+from phaedrus.worker import BUILD_MAP, PLACE_CALL
 
 PHONE_SAMPLE_RATE = 8000
 
@@ -57,9 +61,23 @@ PHONE_SAMPLE_RATE = 8000
 class CallState:
     """What the parts of one call's pipeline need to tell each other."""
 
-    last_caller_words: str = ""
+    # Each thing the caller has said on this call, in order.
+    caller_words: list[str] = field(default_factory=list)
+    agent_turns: int = 0
     # Hang up once the agent's next reply has been spoken.
     end_after_reply: bool = False
+    # True once our side has decided to end the call. If the call ends without
+    # it, the line dropped or they hung up.
+    we_ended: bool = False
+
+
+# Grades one caller turn: (conversation so far, idea being worked on, the turn).
+Grader = Callable[[list[tuple[str, str]], str, str], Awaitable[Assessment]]
+
+# Turns shorter than this ("yeah", "hang on") aren't worth grading.
+_MIN_WORDS_TO_GRADE = 4
+# How much recent conversation the Assessor sees.
+_GRADER_MESSAGES = 12
 
 
 def build_transport(session: CallSession, settings: Settings) -> FastAPIWebsocketTransport:
@@ -117,6 +135,9 @@ def build_worker(
     call: str = "onboarding",
     state: CallState | None = None,
     actions: CallActions | None = None,
+    progress: LessonProgress | None = None,
+    grade: Grader | None = None,
+    on_assessment: Callable[[Assessment], Awaitable[None]] | None = None,
 ) -> tuple[PipelineWorker, TurnGate]:
     """Wire up one call's pipeline. Makes no network calls until it is run.
 
@@ -124,6 +145,9 @@ def build_worker(
         messages: The conversation so far, if this call continues one.
         call: "onboarding" when they phoned us, "callback" when we phoned them.
         actions: What the Talker may do. None when we can't call this number.
+        progress: On a lesson call, the map and where the caller stands on it.
+        grade: The Assessor. Runs after each caller turn, never in the way of the reply.
+        on_assessment: Called with each assessment that passed the checks.
     """
     state = state or CallState()
 
@@ -134,12 +158,41 @@ def build_worker(
                 agent_name=settings.agent_name,
                 callbacks_enabled=actions is not None,
                 call=call,
+                # Built fresh for each reply, so it carries the latest grading.
+                lesson_brief=progress.brief(opening=state.agent_turns <= 1) if progress else None,
             )
         )
 
+    grading: set[asyncio.Task] = set()
+
+    async def grade_turn(text: str, conversation: list[tuple[str, str]]) -> None:
+        # One turn behind by design: the verdict steers the *next* reply. If this
+        # is late or fails, the Talker carries on with the idea it has.
+        try:
+            assessment = await grade(conversation, progress.target_id, text)
+        except Exception as error:
+            logger.warning("assessor failed: {!r}", error)
+            return
+        checked = check_assessment(assessment, progress.map, " ".join(state.caller_words))
+        if checked is None:
+            logger.info("assessment discarded: {}", assessment)
+            return
+        progress.apply(checked)
+        if on_assessment:
+            await on_assessment(checked)
+
     def caller_said(text: str) -> None:
-        state.last_caller_words = text
+        state.caller_words.append(text)
         recorder.caller_said(text)
+        if progress and grade and len(words(text)) >= _MIN_WORDS_TO_GRADE:
+            conversation = [
+                ("caller" if m["role"] == "user" else "agent", m["content"])
+                for m in context.get_messages()[-_GRADER_MESSAGES:]
+                if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
+            ]
+            task = asyncio.create_task(grade_turn(text, conversation))
+            grading.add(task)
+            task.add_done_callback(grading.discard)
 
     async def pronounce(text: str, _text_type) -> str:
         # Only the synthesizer sees this. The conversation keeps the real spelling.
@@ -204,12 +257,16 @@ def build_worker(
         prompt_for=prompt_for,
         line_for=lambda which: talker.line(which, callbacks_enabled=actions is not None),
         on_caller_turn=caller_said,
+        on_end_call=lambda: setattr(state, "we_ended", True),
     )
 
     @aggregators.assistant().event_handler("on_assistant_turn_stopped")
     async def on_assistant_turn_stopped(_aggregator, message):
         recorder.agent_said(message.content, interrupted=message.interrupted)
+        if message.content.strip():
+            state.agent_turns += 1
         if state.end_after_reply and message.content.strip():
+            state.we_ended = True
             # The goodbye has been said. Ends the call once its audio has played.
             await worker.stop_when_done()
 
@@ -255,19 +312,40 @@ def build_worker(
 
 async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None:
     """Hold the conversation. Returns when the call is over."""
-    outbound = session.direction == "outbound"
-    this_call = await repo.list_turns(session.call_id) if session.resumed else []
-    earlier_call = await repo.list_turns(session.follows_call_id) if session.follows_call_id else []
+    from phaedrus import assessor
 
+    outbound = session.direction == "outbound"
+    jobs = Jobs(repo.pool)
     state = CallState()
+    this_call = await repo.list_turns(session.call_id) if session.resumed else []
+
+    # A lesson runs from the map, where the caller stands on it, and their own
+    # words kept with each grading. Old transcripts are not loaded, so a thirtieth
+    # call costs the same as a second one.
+    progress = None
+    lesson_map = await repo.latest_map(session.topic_id) if outbound and session.topic_id else None
+    if lesson_map:
+        history = [Assessment(**a) for a in await repo.list_assessments(session.topic_id)]
+        progress = LessonProgress(
+            LessonMap(**lesson_map), history, resume_idea_id=session.resume_idea_id
+        )
+        earlier_call = []
+    else:
+        # No map (the build failed, or this isn't a lesson). Continue from the
+        # last conversation and don't pretend to have prepared more.
+        earlier_call = (
+            await repo.list_turns(session.follows_call_id) if session.follows_call_id else []
+        )
+
     caller = await repo.get_caller(session.caller_id)
-    actions = None
-    if (
+    may_call = bool(
         settings.callbacks_enabled
         and caller
         and not caller.opted_out
         and can_call_back(caller.phone)
-    ):
+    )
+    actions = None
+    if may_call:
 
         def end_after_reply() -> None:
             state.end_after_reply = True
@@ -276,10 +354,28 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
             session=session,
             settings=settings,
             repo=repo,
-            jobs=Jobs(repo.pool),
-            last_caller_words=lambda: state.last_caller_words,
+            jobs=jobs,
+            caller_words=lambda: state.caller_words,
             on_call_should_end=end_after_reply,
         )
+
+    grade = None
+    if progress:
+        grader = assessor.build_assessor(assessor.assessor_model(settings))
+
+        async def grade(conversation, target_id, latest):
+            return await assessor.assess(grader, progress.map, conversation, target_id, latest)
+
+    async def on_assessment(assessment: Assessment) -> None:
+        await repo.add_assessment(
+            topic_id=session.topic_id,
+            call_id=session.call_id,
+            assessment=assessment.model_dump(mode="json"),
+        )
+
+    messages = conversation_so_far(earlier_call=earlier_call, this_call=this_call)
+    if progress and not messages:
+        messages = [{"role": "developer", "content": talker.CALLBACK_NOTE}]
 
     recorder = TranscriptRecorder(repo, session.call_id)
     transport = build_transport(session, settings)
@@ -287,10 +383,13 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
         transport,
         settings,
         recorder,
-        messages=conversation_so_far(earlier_call=earlier_call, this_call=this_call),
+        messages=messages,
         call="callback" if outbound else "onboarding",
         state=state,
         actions=actions,
+        progress=progress,
+        grade=grade,
+        on_assessment=on_assessment,
     )
 
     @transport.event_handler("on_client_connected")
@@ -299,7 +398,10 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
             gate.expect_reply(Cue.RECONNECTED)
             await worker.queue_frames([LLMRunFrame()])
             return
-        opening = talker.callback_greeting if outbound else talker.greeting
+        if session.redial:
+            opening = talker.redial_greeting
+        else:
+            opening = talker.callback_greeting if outbound else talker.greeting
         await worker.queue_frames([TTSSpeakFrame(opening(settings.agent_name))])
         await repo.mark_disclosed(session.call_id)
 
@@ -310,12 +412,64 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
     async def enforce_time_limit():
         await asyncio.sleep(settings.max_call_minutes * 60)
         logger.info("call {} reached the time limit", session.call_sid)
+        state.we_ended = True
         await worker.queue_frames([TTSSpeakFrame(talker.time_is_up(settings.agent_name))])
         await worker.stop_when_done()
 
-    limit = asyncio.create_task(enforce_time_limit())
+    async def start_landing():
+        # At about 80% of the lesson's length, ask for the whole idea in one go.
+        await asyncio.sleep(settings.lesson_minutes * 60 * 0.8)
+        progress.landing = True
+
+    timers = [asyncio.create_task(enforce_time_limit())]
+    if progress:
+        timers.append(asyncio.create_task(start_landing()))
     try:
         await PipelineRunner(handle_sigint=False).run(worker)
     finally:
-        limit.cancel()
+        for timer in timers:
+            timer.cancel()
         await recorder.close()
+
+    if progress:
+        await after_lesson(session, settings, repo, jobs, state, progress, may_call=may_call)
+
+
+async def after_lesson(
+    session: CallSession,
+    settings: Settings,
+    repo: Repo,
+    jobs: Jobs,
+    state: CallState,
+    progress: LessonProgress,
+    *,
+    may_call: bool,
+) -> None:
+    """Once a lesson call is over: remember where it stopped, refresh the map, and
+    call back once if the line dropped."""
+    if not state.caller_words:
+        return  # Nobody spoke: voicemail, or they hung up at hello.
+    await repo.set_resume_idea(session.call_id, progress.target_id)
+    await jobs.enqueue(
+        BUILD_MAP,
+        {"topic_id": str(session.topic_id), "call_id": str(session.call_id), "full": True},
+        delay_secs=0,
+        idempotency_key=f"map:{session.topic_id}:after:{session.call_id}",
+    )
+
+    call = await repo.get_call(session.call_id)
+    dropped = not state.we_ended and not progress.landing and call and call.status != "missed"
+    if dropped and may_call and not session.redial:
+        # Call back once and resume at the same idea. A call that was itself a
+        # redial is never redialed.
+        await jobs.enqueue(
+            PLACE_CALL,
+            {
+                "caller_id": str(session.caller_id),
+                "follows_call_id": str(session.call_id),
+                "topic_id": str(session.topic_id),
+                "resume_idea_id": progress.target_id,
+            },
+            delay_secs=settings.redial_delay_secs,
+            idempotency_key=f"redial:{session.call_id}",
+        )

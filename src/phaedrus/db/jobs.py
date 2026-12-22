@@ -67,9 +67,16 @@ class Jobs:
             note,
         )
 
-    async def fail(self, job: Job, error: str, *, retry_in_secs: float = 30.0) -> None:
-        """Try again later, or give up after `MAX_ATTEMPTS`."""
-        if job.attempts >= MAX_ATTEMPTS:
+    async def fail(
+        self,
+        job: Job,
+        error: str,
+        *,
+        retry_in_secs: float = 30.0,
+        max_attempts: int = MAX_ATTEMPTS,
+    ) -> None:
+        """Try again later, or give up after `max_attempts`."""
+        if job.attempts >= max_attempts:
             await self.complete(job.id, f"gave up: {error}")
             return
         await self._pool.execute(

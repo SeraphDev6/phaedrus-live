@@ -16,6 +16,8 @@ dependencies = [
     "cryptography>=44",
     "twilio>=9.4",
     "loguru>=0.7.3",
+    "pydantic-ai-slim[anthropic]>=2.83.0",
+    "httpx>=0.29.0",
 ]
 
 [dependency-groups]

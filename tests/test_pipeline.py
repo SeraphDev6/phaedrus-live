@@ -45,7 +45,7 @@ async def test_a_callback_pipeline_builds_with_its_actions_and_history():
         settings=settings,
         repo=None,
         jobs=None,
-        last_caller_words=lambda: "",
+        caller_words=lambda: [],
         on_call_should_end=lambda: None,
     )
     assert [t.name for t in actions.schema().standard_tools] == [

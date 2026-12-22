@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 from dataclasses import dataclass
 from datetime import datetime
@@ -33,9 +34,23 @@ class Call:
     twilio_sid: str | None
     follows_call_id: UUID | None
     dial_started_at: datetime | None
+    topic_id: UUID | None
+    resume_idea_id: str | None
+    dial_key: str | None
 
 
-_CALL = "id, caller_id, kind, direction, status, twilio_sid, follows_call_id, dial_started_at"
+@dataclass(frozen=True)
+class Topic:
+    id: UUID
+    caller_id: UUID
+    title: str
+    baseline_explanation: str
+
+
+_CALL = (
+    "id, caller_id, kind, direction, status, twilio_sid, follows_call_id, dial_started_at, "
+    "topic_id, resume_idea_id, dial_key"
+)
 
 
 @dataclass(frozen=True)
@@ -159,17 +174,25 @@ class Repo:
         return Call(**dict(row)) if row else None
 
     async def begin_outbound_call(
-        self, *, dial_key: str, caller_id: UUID, follows_call_id: UUID | None
+        self,
+        *,
+        dial_key: str,
+        caller_id: UUID,
+        follows_call_id: UUID | None,
+        topic_id: UUID | None = None,
+        resume_idea_id: str | None = None,
     ) -> Call:
         """The row for a call we are about to place. One per key, however often it is asked for."""
         row = await self._pool.fetchrow(
-            "insert into calls (dial_key, caller_id, kind, direction, status, follows_call_id) "
-            "values ($1, $2, 'lesson', 'outbound', 'queued', $3) "
+            "insert into calls (dial_key, caller_id, kind, direction, status, follows_call_id, "
+            "topic_id, resume_idea_id) values ($1, $2, 'lesson', 'outbound', 'queued', $3, $4, $5) "
             "on conflict (dial_key) do update set dial_key = excluded.dial_key "
             f"returning {_CALL}",
             dial_key,
             caller_id,
             follows_call_id,
+            topic_id,
+            resume_idea_id,
         )
         return Call(**dict(row))
 
@@ -288,3 +311,79 @@ class Repo:
             call_id,
         )
         return [Turn(**dict(r)) for r in rows]
+
+    async def caller_words(self, call_id: UUID) -> str:
+        """Everything the caller said on one call, in order."""
+        rows = await self._pool.fetch(
+            "select text from turns where call_id = $1 and speaker = 'caller' order by seq", call_id
+        )
+        return " ".join(r["text"] for r in rows)
+
+    # --- topics, maps, assessments ---
+
+    async def create_topic(
+        self, *, caller_id: UUID, title: str, baseline: str, call_id: UUID
+    ) -> UUID:
+        """Start a topic from the call it came up on."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            topic_id = await conn.fetchval(
+                "insert into topics (caller_id, title, baseline_explanation) "
+                "values ($1, $2, $3) returning id",
+                caller_id,
+                title,
+                baseline,
+            )
+            await conn.execute("update calls set topic_id = $2 where id = $1", call_id, topic_id)
+        return topic_id
+
+    async def get_topic(self, topic_id: UUID) -> Topic | None:
+        row = await self._pool.fetchrow(
+            "select id, caller_id, title, baseline_explanation from topics where id = $1", topic_id
+        )
+        return Topic(**dict(row)) if row else None
+
+    async def save_map(self, *, topic_id: UUID, lesson_map: dict, build_seconds: float) -> int:
+        """Store a new version of a topic's map. Returns its version number."""
+        return await self._pool.fetchval(
+            "insert into lesson_maps (topic_id, version, map, build_seconds) "
+            "select $1, coalesce(max(version), 0) + 1, $2::jsonb, $3 from lesson_maps "
+            "where topic_id = $1 returning version",
+            topic_id,
+            json.dumps(lesson_map),
+            build_seconds,
+        )
+
+    async def latest_map(self, topic_id: UUID) -> dict | None:
+        row = await self._pool.fetchval(
+            "select map from lesson_maps where topic_id = $1 order by version desc limit 1",
+            topic_id,
+        )
+        return json.loads(row) if row else None
+
+    async def add_assessment(self, *, topic_id: UUID, call_id: UUID, assessment: dict) -> None:
+        await self._pool.execute(
+            "insert into assessments (topic_id, call_id, idea_id, state, evidence_quote, gap, "
+            "was_told, next_idea_id) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+            topic_id,
+            call_id,
+            assessment["idea_id"],
+            assessment["state"],
+            assessment["evidence_quote"],
+            assessment["gap"],
+            assessment["was_told"],
+            assessment["next_idea_id"],
+        )
+
+    async def list_assessments(self, topic_id: UUID) -> list[dict]:
+        """Every assessment on a topic, across calls, oldest first."""
+        rows = await self._pool.fetch(
+            "select idea_id, state, evidence_quote, gap, was_told, next_idea_id "
+            "from assessments where topic_id = $1 order by id",
+            topic_id,
+        )
+        return [dict(r) for r in rows]
+
+    async def set_resume_idea(self, call_id: UUID, idea_id: str) -> None:
+        await self._pool.execute(
+            "update calls set resume_idea_id = $2 where id = $1", call_id, idea_id
+        )
