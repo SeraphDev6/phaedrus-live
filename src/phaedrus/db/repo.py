@@ -116,6 +116,22 @@ class Repo:
                 caller_id,
             )
 
+    async def delete_caller_data(self, caller_id: UUID) -> None:
+        """ "Delete my data." Removes transcripts, topics, maps, gradings, consents and
+        queued jobs. Keeps the caller row, which holds only the encrypted number and
+        any opt-out, so that "stop calling me" outlives the deletion."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "update jobs set done_at = now(), last_error = 'cancelled: data deleted' "
+                "where done_at is null and payload->>'caller_id' = $1",
+                str(caller_id),
+            )
+            await conn.execute("delete from consents where caller_id = $1", caller_id)
+            # Turns and assessments go with their calls. Maps go with their topics.
+            await conn.execute("delete from calls where caller_id = $1", caller_id)
+            await conn.execute("delete from topics where caller_id = $1", caller_id)
+            await conn.execute("update callers set timezone = null where id = $1", caller_id)
+
     # --- consent ---
 
     async def record_consent(

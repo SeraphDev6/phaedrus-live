@@ -27,6 +27,8 @@ class CallActions:
         jobs: Jobs,
         caller_words: Callable[[], list[str]],
         on_call_should_end: Callable[[], None],
+        may_call: bool = True,
+        on_data_deleted: Callable[[], None] | None = None,
     ):
         """
         Args:
@@ -34,6 +36,9 @@ class CallActions:
                 last one, not anything the model reports, is stored as the words of
                 consent. All of them become the topic's baseline.
             on_call_should_end: Called once the call should end after the next reply.
+            may_call: Whether we are able and allowed to phone this caller. When
+                False, only deleting their data is on offer.
+            on_data_deleted: Called once their data is gone, so nothing more is saved.
         """
         self._session = session
         self._settings = settings
@@ -42,17 +47,35 @@ class CallActions:
         self._caller_words = caller_words
         self._topic_id = session.topic_id
         self._on_call_should_end = on_call_should_end
+        self.may_call = may_call
+        self._on_data_deleted = on_data_deleted
 
     def schema(self) -> ToolsSchema:
         return ToolsSchema(
             standard_tools=[
-                FunctionSchema(**tool) for tool in talker.tools(self._settings.callback_max_minutes)
+                FunctionSchema(**tool)
+                for tool in talker.tools(
+                    self._settings.callback_max_minutes, may_call=self.may_call
+                )
             ]
         )
 
     def register(self, llm: LLMService) -> None:
-        llm.register_function(talker.SCHEDULE_CALLBACK, self._schedule_callback)
-        llm.register_function(talker.STOP_CALLING, self._stop_calling)
+        llm.register_function(talker.DELETE_MY_DATA, self._delete_my_data)
+        if self.may_call:
+            llm.register_function(talker.SCHEDULE_CALLBACK, self._schedule_callback)
+            llm.register_function(talker.STOP_CALLING, self._stop_calling)
+
+    async def delete_my_data(self) -> dict:
+        if self._on_data_deleted:
+            self._on_data_deleted()  # First, so nothing said from here on is saved.
+        await self._repo.delete_caller_data(self._session.caller_id)
+        logger.info("caller {} had their data deleted", self._session.caller_id)
+        self._on_call_should_end()
+        return {"deleted": True, "next": "Tell them it's deleted, and say goodbye."}
+
+    async def _delete_my_data(self, params: FunctionCallParams) -> None:
+        await params.result_callback(await self.delete_my_data())
 
     async def schedule_callback(self, minutes_from_now: object, topic: object = None) -> dict:
         try:

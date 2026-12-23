@@ -72,6 +72,8 @@ class CallState:
     # True once our side has decided to end the call. If the call ends without
     # it, the line dropped or they hung up.
     we_ended: bool = False
+    # The caller had their data deleted during this call. Save nothing more.
+    data_deleted: bool = False
 
 
 # Grades one caller turn: (conversation so far, idea being worked on, the turn).
@@ -148,7 +150,7 @@ def build_worker(
     Args:
         messages: The conversation so far, if this call continues one.
         call: "onboarding" when they phoned us, "callback" when we phoned them.
-        actions: What the Talker may do. None when we can't call this number.
+        actions: What the Talker may do.
         progress: On a lesson call, the map and where the caller stands on it.
         grade: The Assessor. Runs after each caller turn, never in the way of the reply.
         on_assessment: Called with each assessment that passed the checks.
@@ -160,7 +162,7 @@ def build_worker(
             talker.Situation(
                 cue=cue,
                 agent_name=settings.agent_name,
-                callbacks_enabled=actions is not None,
+                callbacks_enabled=bool(actions and actions.may_call),
                 call=call,
                 # Built fresh for each reply, so it carries the latest grading.
                 lesson_brief=progress.brief(opening=state.agent_turns <= 1) if progress else None,
@@ -259,7 +261,9 @@ def build_worker(
         ),
         context=context,
         prompt_for=prompt_for,
-        line_for=lambda which: talker.line(which, callbacks_enabled=actions is not None),
+        line_for=lambda which: talker.line(
+            which, callbacks_enabled=bool(actions and actions.may_call)
+        ),
         on_caller_turn=caller_said,
         on_end_call=lambda: setattr(state, "we_ended", True),
     )
@@ -351,20 +355,25 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
         and not caller.opted_out
         and can_call_back(caller.phone)
     )
-    actions = None
-    if may_call:
+    recorder = TranscriptRecorder(repo, session.call_id)
 
-        def end_after_reply() -> None:
-            state.end_after_reply = True
+    def end_after_reply() -> None:
+        state.end_after_reply = True
 
-        actions = CallActions(
-            session=session,
-            settings=settings,
-            repo=repo,
-            jobs=jobs,
-            caller_words=lambda: state.caller_words,
-            on_call_should_end=end_after_reply,
-        )
+    def data_deleted() -> None:
+        state.data_deleted = True
+        recorder.stop()
+
+    actions = CallActions(
+        session=session,
+        settings=settings,
+        repo=repo,
+        jobs=jobs,
+        caller_words=lambda: state.caller_words,
+        on_call_should_end=end_after_reply,
+        may_call=may_call,
+        on_data_deleted=data_deleted,
+    )
 
     grade = None
     if progress:
@@ -376,6 +385,8 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
             )
 
     async def on_assessment(assessment: Assessment) -> None:
+        if state.data_deleted:
+            return
         await repo.add_assessment(
             topic_id=session.topic_id,
             call_id=session.call_id,
@@ -386,7 +397,6 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
     if progress and not messages:
         messages = [{"role": "developer", "content": talker.CALLBACK_NOTE}]
 
-    recorder = TranscriptRecorder(repo, session.call_id)
     transport = build_transport(session, settings)
     worker, gate = build_worker(
         transport,
@@ -456,7 +466,7 @@ async def run_call(session: CallSession, settings: Settings, repo: Repo) -> None
             session.call_id, twilio=cost.twilio, speech=cost.speech, model=cost.model
         )
 
-    if progress:
+    if progress and not state.data_deleted:
         await after_lesson(session, settings, repo, jobs, state, progress, may_call=may_call)
 
 

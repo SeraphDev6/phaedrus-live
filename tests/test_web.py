@@ -243,3 +243,23 @@ def test_no_answer_is_a_miss(client):
     post(client, f"/voice/outbound?call_id={call_id}", {"CallSid": "CAout"})
     post(client, "/voice/status", {"CallSid": "CAout", "CallStatus": "no-answer"})
     assert call_status(client.settings, "CAout") == "missed"
+
+
+# --- the landing page ------------------------------------------------------------------
+
+
+def test_the_landing_page_says_what_it_must(client):
+    body = client.get("/").text
+    for must in ["It calls. You explain.", "an AI", "transcript", "delete my data", "AGPL"]:
+        assert must in body
+    assert 'href="https://github.com/SeraphDev6/phaedrus-live"' in body
+    assert "Number coming soon" in body  # No number configured in tests.
+
+
+def test_the_landing_page_shows_a_dialable_number():
+    from phaedrus.web import landing
+
+    body = landing.page(name="Phaedrus", phone="+12125550100", source_url="https://x.test/<src>")
+    assert '<a href="tel:+12125550100">(212) 555-0100</a>' in body
+    assert "https://x.test/&lt;src&gt;" in body
+    assert landing.pretty_number("+442071234567") == "+442071234567"
