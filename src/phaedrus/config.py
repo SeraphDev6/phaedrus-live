@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     # The public https origin Twilio reaches us at, with no trailing slash.
     # Signatures are checked against it and the stream URL is built from it.
     public_base_url: str = "https://phaedrus.live"
+    # Linked from the landing page. The AGPL requires offering the source to users.
+    source_url: str = "https://github.com/SeraphDev6/phaedrus-live"
     host: str = "0.0.0.0"
     port: int = 8080
     database_url: str = "postgresql://phaedrus:phaedrus@localhost:5432/phaedrus"

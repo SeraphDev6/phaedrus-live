@@ -6,10 +6,82 @@ A phone line for adults who want to understand something on the drive to work. Y
 pick the topic. It asks you to explain the idea in your own words, finds the soft
 spot, and works on that. The full design is in [SPEC.md](SPEC.md).
 
+## What it does
+
+You call the number and say what you want to understand. Before it tells you
+anything, it asks for your current picture of how the thing works, then pushes on
+the weakest part. If you want, it calls you back a few minutes later with a lesson
+built for that topic, and opens by quoting something you actually said.
+
+Three things have to hold, or it is a worse version of something people already
+have for free:
+
+1. **It shows up.** The phone rings when you asked it to.
+2. **It remembers.** It says your own words back to you, from any earlier call.
+3. **It doesn't fold.** A fuzzy explanation gets a follow-up question, not praise.
+
+It is for a working adult with a regular commute. Everything happens by voice: it
+never asks you to look at, tap or read anything, and "hang on, I'm merging" makes
+it wait.
+
+## How it uses Twilio
+
+- **Voice, inbound and outbound.** Callers dial a Twilio number. Callbacks are
+  placed through the Calls API, only to a number that called first and asked.
+- **Media Streams.** `<Connect><Stream>` sends the call's raw audio both ways over a
+  WebSocket, so the agent owns turn-taking: it can tell thinking from stuck from
+  "I'm merging", which a fixed silence timeout can't.
+- **Answering machine detection**, in the background. A person hears the agent at
+  once. Voicemail is hung up on with no message left.
+- **Webhooks**, each checked against Twilio's signature. If the audio stream dies
+  mid-call, a `<Redirect>` reconnects it once and the conversation resumes.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    caller([Caller's phone]) <-->|call| twilio[Twilio number]
+    twilio <-->|"Media Streams: raw audio over WebSocket"| pipe
+
+    subgraph web [Web process: FastAPI on Fly.io]
+        pipe["Pipecat pipeline, one per call"]
+        stt[Azure speech-to-text] --> turns["Turn states: listening, thinking, stuck, hold, speaking"]
+        turns --> talker["Talker: Claude Haiku"]
+        talker --> tts[Azure text-to-speech]
+        pipe --- stt
+        tts --- pipe
+    end
+
+    turns -. "each finished caller turn" .-> assessor["Assessor: Claude Sonnet. Grades it, picks the next idea"]
+    assessor -. "steers the next reply" .-> talker
+    assessor --> db[(Postgres)]
+    pipe --> db
+
+    subgraph worker [Worker process]
+        jobs["Job queue: FOR UPDATE SKIP LOCKED"]
+        builder["Map builder: Claude Sonnet and web sources"]
+        dial[Places callbacks]
+    end
+
+    db <--> jobs
+    jobs --> builder
+    jobs --> dial
+    dial -->|Calls API| twilio
+```
+
+Two models work each turn. The **Talker** holds the conversation and has to be
+fast. The **Assessor** never speaks, so it has no reason to be polite. It grades
+what the caller just said, code checks that its evidence is words the caller really
+used, and the verdict steers the Talker's next reply. If the Assessor is late or
+fails, the call carries on without it.
+
+What the caller has shown they understand is kept per idea, with their exact words.
+A later lesson runs from that and the lesson map, not from old transcripts, so the
+thirtieth call costs the same as the second.
+
 ## Where the build is
 
-Phases 1 to 3 of the spec ("It talks", "It calls back", "It remembers and
-pushes") are written. **None of it has been on a real phone yet, and no model or
+The code for all five phases of the spec is written. **None of it has been on a real phone yet, and no model or
 speech service has been called**, so nothing about audio, turn-taking, latency,
 real outbound calls, or how well the maps and grading come out is proven.
 
@@ -35,7 +107,9 @@ real outbound calls, or how well the maps and grading come out is proven.
 | Text harness: six simulated callers, the five metrics scored against what was planted, blind hand-label export, optional outside grader, Haiku and Groq candidates | Written and tested with stand-ins. **No real numbers yet** |
 | Cost per call (Twilio, speech, models) and a daily spend cap | Written and tested. The rates are estimates to check against invoices |
 | Audio turn-taking harness (40 recorded clips), the bake-off itself, tuning | Not started. Needs recordings and real calls |
-| Recurring schedules, "delete my data", texts, the landing page | Not started |
+| "Delete my data" by voice: transcripts, topics, maps and progress removed, opt-out kept | Written and tested, up to the Talker using it on a live call |
+| Landing page at `/`: what it is, the number, how to delete your data, the source | Written and checked in a browser |
+| Recurring schedules, texts, the demo video | Not started |
 
 ## How it is laid out
 

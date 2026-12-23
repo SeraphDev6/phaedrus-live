@@ -287,3 +287,41 @@ async def test_numbers_outside_the_us_and_canada_are_never_dialed(
     await make_due(pool)
     await work(jobs, repo, dialer, settings)
     assert dialer.dialed == []
+
+
+async def test_delete_my_data_removes_everything_but_the_opt_out(settings, repo, jobs, pool):
+    session = await requested(settings, repo, jobs, pool)
+    await repo.add_turn(call_id=session.call_id, speaker="caller", text="Call me back.")
+    await repo.opt_out(session.caller_id)
+    stopped = []
+    actions = CallActions(
+        session=session,
+        settings=settings,
+        repo=repo,
+        jobs=jobs,
+        caller_words=lambda: ["Delete my data."],
+        on_call_should_end=lambda: stopped.append("end"),
+        on_data_deleted=lambda: stopped.append("stop saving"),
+    )
+
+    assert (await actions.delete_my_data())["deleted"]
+    assert stopped == ["stop saving", "end"]
+    for table in ("calls", "turns", "topics", "lesson_maps", "assessments", "consents"):
+        assert await pool.fetchval(f"select count(*) from {table}") == 0, table
+    assert await pool.fetchval("select count(*) from jobs where done_at is null") == 0
+    # The number stays on the do-not-call record, and nothing else does.
+    assert (await repo.get_caller(session.caller_id)).opted_out
+
+
+def test_a_caller_we_cannot_phone_can_still_delete_their_data(settings):
+    session = CallSession(websocket=None, stream_sid="MZ1", call_sid="CA1", call_id=None)
+    actions = CallActions(
+        session=session,
+        settings=settings,
+        repo=None,
+        jobs=None,
+        caller_words=lambda: [],
+        on_call_should_end=lambda: None,
+        may_call=False,
+    )
+    assert [t.name for t in actions.schema().standard_tools] == ["delete_my_data"]

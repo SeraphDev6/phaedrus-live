@@ -81,10 +81,25 @@ CALLBACK_NOTE = (
 # The actions the Talker can take. The pipeline attaches the code that runs them.
 SCHEDULE_CALLBACK = "schedule_callback"
 STOP_CALLING = "stop_calling"
+DELETE_MY_DATA = "delete_my_data"
+
+_DELETE_TOOL = {
+    "name": DELETE_MY_DATA,
+    "description": (
+        "Permanently delete everything stored about this caller: transcripts, topics, "
+        "lesson maps and progress. Use it when they ask for their data to be deleted."
+    ),
+    "properties": {},
+    "required": [],
+}
 
 
-def tools(max_minutes: int) -> list[dict]:
+def tools(max_minutes: int, *, may_call: bool = True) -> list[dict]:
+    """`may_call` is False when we can't or mustn't phone this caller."""
+    if not may_call:
+        return [_DELETE_TOOL]
     return [
+        _DELETE_TOOL,
         {
             "name": SCHEDULE_CALLBACK,
             "description": (
@@ -160,6 +175,10 @@ Actions: when they agree to a callback, use {SCHEDULE_CALLBACK} before you say a
 else, then repeat the time back and say goodbye. If they ask you to stop calling, use \
 {STOP_CALLING}, confirm that every future call is cancelled, and say goodbye. Never say \
 a call is arranged or cancelled unless the action succeeded."""
+
+_DELETE = f"""\
+If they ask you to delete their data, use {DELETE_MY_DATA}, then tell them it's \
+deleted and say goodbye. Never say it's deleted unless the action succeeded."""
 
 
 def _callback_shape() -> str:
@@ -270,6 +289,7 @@ def system_prompt(s: Situation) -> str:
         _call_shape(s),
         _RULES,
     ]
+    parts.append(_DELETE)
     if now := _NOW[s.cue]:
         parts.append(f"Right now: {now}")
     return "\n\n".join(parts)

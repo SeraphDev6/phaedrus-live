@@ -49,6 +49,7 @@ async def test_a_callback_pipeline_builds_with_its_actions_and_history():
         on_call_should_end=lambda: None,
     )
     assert [t.name for t in actions.schema().standard_tools] == [
+        talker.DELETE_MY_DATA,
         talker.SCHEDULE_CALLBACK,
         talker.STOP_CALLING,
     ]

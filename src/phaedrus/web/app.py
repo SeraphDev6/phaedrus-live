@@ -9,6 +9,7 @@ from uuid import UUID
 
 import asyncpg
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi.responses import HTMLResponse
 from loguru import logger
 from starlette.websockets import WebSocketDisconnect
 from twilio.request_validator import RequestValidator
@@ -18,7 +19,7 @@ from phaedrus.config import Settings, get_settings
 from phaedrus.db.crypto import PhoneVault
 from phaedrus.db.repo import Repo
 from phaedrus.telephony import Dialer, TwilioDialer
-from phaedrus.web import twiml
+from phaedrus.web import landing, twiml
 
 _START_TIMEOUT_SECS = 10.0
 
@@ -87,6 +88,14 @@ def create_app(
                 resume_url=settings.public_base_url + "/voice/resume",
                 parameters=parameters,
             )
+        )
+
+    @app.get("/", response_class=HTMLResponse)
+    async def home():
+        return landing.page(
+            name=settings.agent_name,
+            phone=settings.twilio_phone_number,
+            source_url=settings.source_url,
         )
 
     @app.get("/healthz")
