@@ -35,7 +35,8 @@ real outbound calls, or how well the maps and grading come out is proven.
 | Text harness: six simulated callers, the five metrics scored against what was planted, blind hand-label export, optional outside grader, Haiku and Groq candidates | Written and tested with stand-ins. **No real numbers yet** |
 | Cost per call (Twilio, speech, models) and a daily spend cap | Written and tested. The rates are estimates to check against invoices |
 | Audio turn-taking harness (40 recorded clips), the bake-off itself, tuning | Not started. Needs recordings and real calls |
-| Recurring schedules, "delete my data", texts, the landing page | Not started |
+| Landing page, privacy policy and terms at `/`, `/privacy`, `/terms` | Written and tested. Published to phaedrus.live by GitHub Pages on each push to main. The wording has not had a legal review |
+| Recurring schedules, "delete my data", texts | Not started |
 
 ## How it is laid out
 

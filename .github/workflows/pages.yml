@@ -1,0 +1,44 @@
+# Publishes the landing page, privacy policy and terms to GitHub Pages.
+# The pages are built from src/phaedrus/web/pages.py, the same code the app serves.
+name: Landing page
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - src/phaedrus/web/pages.py
+      - src/phaedrus/config.py
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Build the pages
+        # Only the settings library is needed, not the whole voice stack.
+        run: uv run --no-project --python 3.13 --with pydantic-settings python -m phaedrus.web.pages site
+        env:
+          PYTHONPATH: src
+          # The number people dial. Public: it is printed on the page.
+          TWILIO_PHONE_NUMBER: ${{ vars.TWILIO_PHONE_NUMBER }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

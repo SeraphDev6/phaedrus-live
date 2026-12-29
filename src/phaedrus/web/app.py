@@ -9,6 +9,7 @@ from uuid import UUID
 
 import asyncpg
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi.responses import HTMLResponse
 from loguru import logger
 from starlette.websockets import WebSocketDisconnect
 from twilio.request_validator import RequestValidator
@@ -18,7 +19,7 @@ from phaedrus.config import Settings, get_settings
 from phaedrus.db.crypto import PhoneVault
 from phaedrus.db.repo import Repo
 from phaedrus.telephony import Dialer, TwilioDialer
-from phaedrus.web import twiml
+from phaedrus.web import pages, twiml
 
 _START_TIMEOUT_SECS = 10.0
 # Twilio's CallStatus values for a call that has ended.
@@ -99,6 +100,19 @@ def create_app(
                 parameters=parameters,
             )
         )
+
+    # The public pages never change while the server runs, so build them once.
+    public_pages = {
+        "/": pages.home(settings),
+        "/privacy": pages.privacy(settings),
+        "/terms": pages.terms(settings),
+    }
+
+    @app.get("/", response_class=HTMLResponse)
+    @app.get("/privacy", response_class=HTMLResponse)
+    @app.get("/terms", response_class=HTMLResponse)
+    async def public_page(request: Request):
+        return HTMLResponse(public_pages[request.url.path])
 
     @app.get("/healthz")
     async def healthz(request: Request):
