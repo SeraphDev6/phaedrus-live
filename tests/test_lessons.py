@@ -24,11 +24,11 @@ from phaedrus.core.lesson import (
 )
 from phaedrus.core.progress import LessonProgress
 from phaedrus.db.crypto import PhoneVault
-from phaedrus.db.jobs import Jobs
+from phaedrus.db.jobs import Job, Jobs
 from phaedrus.db.repo import Repo
 from phaedrus.voice.pipeline import CallState, after_lesson, build_transport, build_worker
 from phaedrus.voice.tools import CallActions
-from phaedrus.worker import run_once
+from phaedrus.worker import BUILD_MAP, build_lesson_map, run_once
 
 URL = "https://example.org/bonds"
 PHONE = "+12125550100"
@@ -197,6 +197,11 @@ def test_the_brief_carries_the_grading_and_the_landing():
     assert "on a wrong turn" in brief and "Thinks the bank sets the price." in brief
     assert "Don't call it right." in brief
     progress.landing = True
+    # Two of the three ideas were never reached, so the whole idea isn't asked for.
+    landing = progress.brief()
+    assert "Don't ask for the whole idea" in landing and "Not reached:" in landing
+    for idea in progress.map.ideas:
+        progress.apply(graded(idea.id, "shaky", next_idea_id=idea.id))
     assert "ask them for the whole idea in one go" in progress.brief()
 
     prompt = talker.system_prompt(talker.Situation(call="callback", lesson_brief=brief))
@@ -474,7 +479,14 @@ class _Websocket:
 async def test_each_answer_is_graded_and_only_real_quotes_steer_the_lesson(settings):
     import asyncio
 
-    settings = settings.model_copy(update={"azure_speech_key": "k", "anthropic_api_key": "k"})
+    settings = settings.model_copy(
+        update={
+            "azure_speech_key": "k",
+            "anthropic_api_key": "k",
+            "groq_api_key": "k",
+            "grade_settle_secs": 0.01,
+        }
+    )
     session = CallSession(websocket=_Websocket(), stream_sid="MZ1", call_sid="CA1", call_id=None)
     progress = LessonProgress(a_map())
     verdicts = [
@@ -502,7 +514,11 @@ async def test_each_answer_is_graded_and_only_real_quotes_steer_the_lesson(setti
     hear = gate._on_caller_turn
 
     hear("Yeah.")  # Too short to grade.
-    hear("Well, the payments never change, right?")
+    await asyncio.sleep(0.05)
+    assert asked == []
+    # One thought that arrived as two turns is graded once, whole.
+    hear("Well, the payments")
+    hear("never change, right?")
     await asyncio.sleep(0.05)
     assert asked == [("fixed", "Well, the payments never change, right?")]
     assert progress.target_id == "compare" and len(stored) == 1
@@ -511,3 +527,140 @@ async def test_each_answer_is_graded_and_only_real_quotes_steer_the_lesson(setti
     await asyncio.sleep(0.05)
     # Invented evidence: discarded, so the lesson stays where it was.
     assert progress.target_id == "compare" and len(stored) == 1
+
+
+# --- a caller we know phones in --------------------------------------------------------
+
+
+async def test_a_known_caller_is_offered_their_topic_once_it_has_a_map(settings, repo, jobs):
+    session = await asked_for_a_callback(settings, repo, jobs)
+    # A topic with no map yet has nothing to teach from.
+    assert await repo.resumable_topic(session.caller_id) is None
+
+    topic_id = (await repo.get_call(session.call_id)).topic_id
+    await repo.save_map(
+        topic_id=topic_id, lesson_map=a_map().model_dump(mode="json"), build_seconds=1.0
+    )
+    topic = await repo.resumable_topic(session.caller_id)
+    assert topic.id == topic_id and topic.title == "why bond prices fall when rates rise"
+
+    again = await repo.create_call(
+        twilio_sid="CAin2",
+        caller_id=session.caller_id,
+        kind="lesson",
+        direction="inbound",
+        topic_id=topic.id,
+    )
+    call = await repo.get_call(again)
+    assert (call.kind, call.topic_id) == ("lesson", topic_id)
+
+
+async def test_choosing_a_new_topic_puts_the_old_one_aside(settings, repo, jobs):
+    first = await asked_for_a_callback(settings, repo, jobs)
+    old_topic = (await repo.get_call(first.call_id)).topic_id
+    call_id = await repo.create_call(
+        twilio_sid="CAin2",
+        caller_id=first.caller_id,
+        kind="lesson",
+        direction="inbound",
+        topic_id=old_topic,
+    )
+    session = CallSession(
+        websocket=None,
+        stream_sid="MZ2",
+        call_sid="CAin2",
+        call_id=call_id,
+        caller_id=first.caller_id,
+        kind="lesson",
+        topic_id=old_topic,
+    )
+    chose_new = []
+
+    async def start_new_topic():
+        chose_new.append(True)
+        await repo.start_over(call_id)
+
+    actions = CallActions(
+        session=session,
+        settings=settings,
+        repo=repo,
+        jobs=jobs,
+        caller_words=lambda: ["Something new. How do vaccines work?", "Yeah, call me back."],
+        on_call_should_end=lambda: None,
+        on_new_topic=start_new_topic,
+    )
+    assert talker.NEW_TOPIC in [t.name for t in actions.schema().standard_tools]
+
+    assert (await actions.new_topic())["started"] is True
+    call = await repo.get_call(call_id)
+    assert chose_new and (call.kind, call.topic_id) == ("onboarding", None)
+
+    # A callback from this call belongs to a new topic, not the one put aside.
+    await actions.schedule_callback(5, "how vaccines work")
+    new_topic = (await repo.get_call(call_id)).topic_id
+    assert new_topic is not None and new_topic != old_topic
+
+
+async def test_asking_for_a_different_lesson_renames_the_topic_and_books_the_call(
+    settings, repo, jobs, pool
+):
+    first = await asked_for_a_callback(settings, repo, jobs)
+    topic_id = (await repo.get_call(first.call_id)).topic_id
+    call_id = await repo.create_call(
+        twilio_sid="CAout9", caller_id=first.caller_id, kind="lesson", direction="outbound"
+    )
+    session = CallSession(
+        websocket=None,
+        stream_sid="MZ9",
+        call_sid="CAout9",
+        call_id=call_id,
+        caller_id=first.caller_id,
+        direction="outbound",
+        kind="lesson",
+        topic_id=topic_id,
+    )
+    changed, ended = [], []
+    actions = CallActions(
+        session=session,
+        settings=settings,
+        repo=repo,
+        jobs=jobs,
+        caller_words=lambda: ["I want a lesson about how it is trained, the internals."],
+        on_call_should_end=lambda: ended.append(True),
+        on_lesson_changed=changed.append,
+    )
+    result = await actions.change_lesson("how the model is trained and its internals")
+    assert result["arranged"] and changed == ["how the model is trained and its internals"]
+    assert ended == [True]
+    assert (await repo.get_topic(topic_id)).title == "how the model is trained and its internals"
+    assert await pool.fetchval(
+        "select count(*) from jobs where kind = 'place_call' and idempotency_key = $1",
+        f"callback:{call_id}",
+    )
+
+
+async def test_a_fresh_map_build_ignores_the_old_map_and_says_what_was_asked(
+    settings, repo, jobs, pool
+):
+    session = await asked_for_a_callback(settings, repo, jobs)
+    topic_id = (await repo.get_call(session.call_id)).topic_id
+    await repo.save_map(
+        topic_id=topic_id, lesson_map=a_map().model_dump(mode="json"), build_seconds=1.0
+    )
+    await repo.set_topic_title(topic_id, "how the model is trained")
+    builder = Builder()
+    job = Job(
+        id=1,
+        kind=BUILD_MAP,
+        payload={
+            "topic_id": str(topic_id),
+            "call_id": str(session.call_id),
+            "full": True,
+            "fresh": True,
+        },
+        attempts=1,
+        idempotency_key="k",
+    )
+    await build_lesson_map(job, repo=repo, builder=builder, settings=settings)
+    request = builder.requests[0]
+    assert request["progress"] is None and request["asked_for"] == "how the model is trained"

@@ -251,9 +251,40 @@ async def test_a_worker_that_dies_before_dialing_still_places_the_call(
     assert dialer.dialed == [PHONE]
 
 
+async def test_ending_this_call_is_not_stop_calling(settings, repo, jobs, pool, dialer):
+    session = await requested(settings, repo, jobs, pool)
+    # From a real call: this opted the caller out for good.
+    actions, ended = actions_for(
+        session, settings, repo, jobs, said="Let's stop here. Have a good day."
+    )
+
+    refused = await actions.stop_calling()
+    assert refused["stopped"] is False and "Nothing was cancelled" in refused["reason"]
+    assert ended == []
+    assert await repo.has_consent(session.caller_id, "callback")
+    assert not (await repo.get_caller(session.caller_id)).opted_out
+
+
+async def test_a_yes_to_being_asked_stops_the_calls(settings, repo, jobs, pool, dialer):
+    session = await requested(settings, repo, jobs, pool)
+    said = ["I think that's enough."]
+    actions = CallActions(
+        session=session,
+        settings=settings,
+        repo=repo,
+        jobs=jobs,
+        caller_words=lambda: said,
+        on_call_should_end=lambda: None,
+    )
+    assert (await actions.stop_calling())["stopped"] is False  # Now the Talker asks.
+    said.append("Yes, please.")
+    assert (await actions.stop_calling())["stopped"]
+    assert (await repo.get_caller(session.caller_id)).opted_out
+
+
 async def test_stop_calling_cancels_everything(settings, repo, jobs, pool, dialer):
     session = await requested(settings, repo, jobs, pool)
-    actions, ended = actions_for(session, settings, repo, jobs)
+    actions, ended = actions_for(session, settings, repo, jobs, said="Please stop calling me.")
 
     assert (await actions.stop_calling())["stopped"]
     assert ended == [True]

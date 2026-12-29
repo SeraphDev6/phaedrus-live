@@ -20,6 +20,8 @@ class CallSession:
     caller_id: UUID | None = None
     # "inbound": they phoned us. "outbound": we are calling them back.
     direction: str = "inbound"
+    # "lesson" on an inbound call means a known caller phoned in with a topic to pick up.
+    kind: str = "onboarding"
     # The earlier call an outbound call continues.
     follows_call_id: UUID | None = None
     topic_id: UUID | None = None

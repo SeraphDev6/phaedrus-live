@@ -27,6 +27,9 @@ def say_and_hang_up(text: str) -> str:
     return f"{_HEAD}<Response><Say>{escape(text)}</Say><Hangup/></Response>"
 
 
+# Nothing left to do: the call is already over.
+NOTHING = f"{_HEAD}<Response/>"
+
 BUSY = "Thanks for calling. Every line is taken right now. Please try again in a few minutes."
 DAILY_LIMIT = (
     "Thanks for calling. That's the limit of calls from this number for today. "

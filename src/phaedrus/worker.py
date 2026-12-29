@@ -32,6 +32,28 @@ BUILD_MAP = "build_map"
 MapBuilder = Callable[..., Awaitable[tuple[MapBuild, set[str]]]]
 
 
+# A first turn shorter than this is small talk, not the ask.
+_ASK_MIN_WORDS = 4
+
+
+async def _asked_for(
+    repo: Repo, call_id: UUID, title: str, *, fresh: bool, full: bool
+) -> str | None:
+    """What the caller asked to understand, in their words, when we can tell.
+
+    On the first build that is the first real thing they said on the call. When
+    they asked mid-lesson for a different lesson, it is the new focus.
+    """
+    if fresh:
+        return title
+    if full:
+        return None
+    for turn in await repo.list_turns(call_id):
+        if turn.speaker == "caller" and len(turn.text.split()) >= _ASK_MIN_WORDS:
+            return turn.text
+    return None
+
+
 async def build_lesson_map(job: Job, *, repo: Repo, builder: MapBuilder, settings: Settings) -> str:
     """Build and store a map for a topic. Returns a short note on what happened.
 
@@ -45,12 +67,14 @@ async def build_lesson_map(job: Job, *, repo: Repo, builder: MapBuilder, setting
         return "skipped: topic is gone"
     call_id = UUID(job.payload["call_id"])
     full = bool(job.payload.get("full"))
+    # They asked for a different lesson. The old map and progress don't carry over.
+    fresh = bool(job.payload.get("fresh"))
 
     progress = None
     if full:
         caller_said = await repo.caller_words(call_id)
         earlier = await repo.latest_map(topic.id)
-        if earlier:
+        if earlier and not fresh:
             history = [Assessment(**a) for a in await repo.list_assessments(topic.id)]
             progress = LessonProgress(LessonMap(**earlier), history).brief()
     else:
@@ -60,7 +84,11 @@ async def build_lesson_map(job: Job, *, repo: Repo, builder: MapBuilder, setting
     started = time.monotonic()
     async with asyncio.timeout(budget):
         build, fetched = await builder(
-            topic=topic.title, caller_said=caller_said, full=full, progress=progress
+            topic=topic.title,
+            caller_said=caller_said,
+            full=full,
+            progress=progress,
+            asked_for=await _asked_for(repo, call_id, topic.title, fresh=fresh, full=full),
         )
     lesson_map = validate_map(build.map, fetched)
     version = await repo.save_map(

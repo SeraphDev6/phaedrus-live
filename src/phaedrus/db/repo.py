@@ -155,11 +155,12 @@ class Repo:
         kind: str,
         direction: str,
         status: str = "ringing",
+        topic_id: UUID | None = None,
     ) -> UUID:
         """Idempotent on the Twilio call id, because Twilio retries webhooks."""
         return await self._pool.fetchval(
-            "insert into calls (twilio_sid, caller_id, kind, direction, status) "
-            "values ($1, $2, $3, $4, $5) "
+            "insert into calls (twilio_sid, caller_id, kind, direction, status, topic_id) "
+            "values ($1, $2, $3, $4, $5, $6) "
             "on conflict (twilio_sid) do update set twilio_sid = excluded.twilio_sid "
             "returning id",
             twilio_sid,
@@ -167,6 +168,13 @@ class Repo:
             kind,
             direction,
             status,
+            topic_id,
+        )
+
+    async def start_over(self, call_id: UUID) -> None:
+        """A caller who phoned in chose a new topic over the one we offered to pick up."""
+        await self._pool.execute(
+            "update calls set kind = 'onboarding', topic_id = null where id = $1", call_id
         )
 
     async def get_call(self, call_id: UUID) -> Call | None:
@@ -272,6 +280,16 @@ class Repo:
             answered_by,
         )
 
+    async def close_abandoned_calls(self, older_than_secs: float) -> int:
+        """Mark calls that never recorded an ending, and are too old to be live, as failed."""
+        closed = await self._pool.fetch(
+            "update calls set status = 'failed', ended_at = now() "
+            "where ended_at is null and started_at < now() - make_interval(secs => $1) "
+            "returning id",
+            older_than_secs,
+        )
+        return len(closed)
+
     async def close_unanswered(self, twilio_sid: str) -> None:
         """Twilio says the call never connected. For a call we placed, that is a miss."""
         await self._pool.execute(
@@ -339,6 +357,21 @@ class Repo:
     async def get_topic(self, topic_id: UUID) -> Topic | None:
         row = await self._pool.fetchrow(
             "select id, caller_id, title, baseline_explanation from topics where id = $1", topic_id
+        )
+        return Topic(**dict(row)) if row else None
+
+    async def set_topic_title(self, topic_id: UUID, title: str) -> None:
+        """The caller asked for the lesson to be about something else."""
+        await self._pool.execute("update topics set title = $2 where id = $1", topic_id, title)
+
+    async def resumable_topic(self, caller_id: UUID) -> Topic | None:
+        """The caller's newest unfinished topic that has a map to teach from."""
+        row = await self._pool.fetchrow(
+            "select id, caller_id, title, baseline_explanation from topics t "
+            "where caller_id = $1 and status = 'active' "
+            "and exists (select 1 from lesson_maps m where m.topic_id = t.id) "
+            "order by created_at desc limit 1",
+            caller_id,
         )
         return Topic(**dict(row)) if row else None
 

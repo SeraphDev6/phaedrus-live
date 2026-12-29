@@ -92,7 +92,7 @@ class LessonProgress:
         lines += [
             "",
             f"Working on now: {target.claim}",
-            f"- Ask: {target.probe}",
+            f"- The question that opens it. Ask it once, never again: {target.probe}",
             f"- Easier version if they're stuck: {target.smaller_probe}",
             f"- Counts as understanding it, in any words: {target.solid_looks_like}",
             f"- Example that works by ear: {target.everyday_example}",
@@ -142,10 +142,27 @@ class LessonProgress:
 
         if self.landing:
             solid, shaky = self.summary()
+            unreached = [
+                i.claim for i in self.map.ideas if self.states[i.id] is Understanding.untested
+            ]
+            if unreached:
+                # They can't give back the whole idea when part of it was never covered.
+                lines += [
+                    "",
+                    "Time is nearly up, and part of this was never reached. Don't ask for "
+                    "the whole idea. Say plainly what you covered, what is solid and what "
+                    "is still shaky, name what you didn't get to, and ask if they want "
+                    "another call for the rest.",
+                    "Not reached: " + "; ".join(unreached) + ".",
+                ]
+            else:
+                lines += [
+                    "",
+                    "Time is nearly up. Start landing: ask them for the whole idea in one "
+                    "go. After they answer, say plainly what is solid and what is still "
+                    "shaky.",
+                ]
             lines += [
-                "",
-                "Time is nearly up. Start landing: ask them for the whole idea in one go. "
-                "After they answer, say plainly what is solid and what is still shaky.",
                 "Solid so far: " + ("; ".join(solid) or "nothing yet") + ".",
                 "Still shaky: " + ("; ".join(shaky) or "nothing") + ".",
             ]

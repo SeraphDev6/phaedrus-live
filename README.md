@@ -18,10 +18,10 @@ real outbound calls, or how well the maps and grading come out is proven.
 | Turn states: listening, thinking, stuck, hold, speaking | Written and tested without audio |
 | Talker rules and fixed lines | Written. Not yet scored by the harness in spec section 12 |
 | Twilio webhooks, signed; single-use ticket for the audio stream | Written and tested against Postgres |
-| One reconnect if the stream dies, then an apology | Written and tested with a stand-in pipeline |
+| One reconnect if the stream dies, then an apology. A hang-up is not a dead stream, and calls a crash left open are closed at startup | Written and tested with a stand-in pipeline |
 | Limits: concurrent calls, calls per number per day, minutes per call | Written and tested, except the minutes cap |
 | A deploy waits for live calls to finish | Checked against a running server |
-| Pipecat pipeline: Azure speech both ways, Claude Haiku as the Talker | Builds against Pipecat 1.19.0. Never run with real audio |
+| Pipecat pipeline: Azure speech both ways, `gpt-oss-120b` on Groq as the Talker (`TALKER_VENDOR=anthropic` for Claude Haiku) | Builds against Pipecat 1.19.0. One real inbound call so far, on Haiku |
 | Job queue in Postgres; a retried job never dials twice | Written and tested against Postgres with a stand-in for Twilio |
 | Callback on request, with the caller's words stored as consent | Written and tested, up to the Twilio request itself |
 | Voicemail: hang up, no message, marked missed. No answer: no retry | Written and tested with a stand-in for Twilio |
@@ -85,8 +85,8 @@ and its status callback to `POST {PUBLIC_BASE_URL}/voice/status`.
 ## The harness
 
 Runs the real Talker rules, turn states, Assessor and code checks against simulated
-callers, with no phone. It needs `ANTHROPIC_API_KEY` (and `GROQ_API_KEY` for the
-second candidate), and it spends real money on model calls.
+callers, with no phone. It needs `ANTHROPIC_API_KEY` and `GROQ_API_KEY`, and it
+spends real money on model calls.
 
 ```bash
 uv run python -m phaedrus.harness run --talker both --runs 3

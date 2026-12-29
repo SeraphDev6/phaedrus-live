@@ -102,3 +102,13 @@ async def test_resume_is_counted(repo):
     assert await repo.begin_resume("CA1") == (call_id, 1)
     assert await repo.begin_resume("CA1") == (call_id, 2)
     assert await repo.begin_resume("CA-unknown") is None
+
+
+async def test_calls_left_open_by_a_crash_are_closed(repo):
+    _, call_id = await _call(repo)
+    # Too recent to be sure nobody is on it.
+    assert await repo.close_abandoned_calls(60) == 0
+    await repo._pool.execute("update calls set started_at = now() - interval '1 hour'")
+    assert await repo.close_abandoned_calls(60) == 1
+    assert (await repo.get_call(call_id)).status == "failed"
+    assert await repo.close_abandoned_calls(60) == 0

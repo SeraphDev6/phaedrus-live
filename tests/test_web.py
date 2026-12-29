@@ -189,6 +189,16 @@ def test_a_dead_stream_is_reconnected_once(client, runner):
     assert "<Say>" in body and "<Hangup/>" in body
 
 
+def test_hanging_up_ends_the_call_without_a_reconnect(client, runner):
+    parameters = stream_parameters(inbound(client).text)
+    with client.websocket_connect("/voice/stream") as ws:
+        ws.send_text(start_message("CA1", parameters))
+    # Twilio asks for the next step even though the caller has gone.
+    body = post(client, "/voice/resume", {"CallSid": "CA1", "CallStatus": "completed"}).text
+    assert "<Stream" not in body and "<Say>" not in body
+    assert call_status(client.settings) == "completed"
+
+
 def test_resume_for_an_unknown_call_hangs_up(client):
     assert "<Hangup/>" in post(client, "/voice/resume", {"CallSid": "CA-unknown"}).text
 

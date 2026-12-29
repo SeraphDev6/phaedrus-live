@@ -9,12 +9,13 @@ from pipecat.frames.frames import (
     LLMContextUserTurnFrame,
     LLMUpdateSettingsFrame,
     TTSSpeakFrame,
+    UserStartedSpeakingFrame,
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.tests.utils import SleepFrame, run_test
 
 from phaedrus.core import talker
-from phaedrus.core.turn_state import Cue, Timing, TurnStateMachine
+from phaedrus.core.turn_state import Cue, Timing, TurnKind, TurnStateMachine
 from phaedrus.voice.gate import TurnGate
 
 QUESTION = {"role": "assistant", "content": "What's your picture of how bonds work?"}
@@ -156,3 +157,56 @@ async def test_a_reply_asked_for_from_outside_uses_its_cue():
     )
     assert prompts(down) == ["PROMPT reconnected"]
     assert context.get_messages()[-1]["content"] == talker.RECONNECTED_NOTE
+
+
+async def test_a_held_reply_is_dropped_when_the_caller_carries_on():
+    gate, context, kept = make_gate(timing=Timing(reply_hold_secs=0.2))
+    frames = [
+        *AGENT_SPOKE,
+        *caller_says(context, "Uh, loves."),
+        SleepFrame(0.05),
+        UserStartedSpeakingFrame(),
+        SleepFrame(0.3),
+        *caller_says(context, "She loves that he thinks he's a lion at heart."),
+        SleepFrame(0.3),
+    ]
+    down, _ = await run_test(gate, frames_to_send=frames)
+    # One reply, for the whole thought. Both pieces are in the conversation.
+    assert len([f for f in down if isinstance(f, LLMContextFrame)]) == 1
+    assert kept == ["Uh, loves.", "She loves that he thinks he's a lion at heart."]
+
+
+async def test_a_held_reply_is_made_when_they_stay_quiet():
+    gate, context, _ = make_gate(timing=Timing(reply_hold_secs=0.1))
+    frames = [*AGENT_SPOKE, *caller_says(context, "The delusion."), SleepFrame(0.3)]
+    down, _ = await run_test(gate, frames_to_send=frames)
+    assert len([f for f in down if isinstance(f, LLMContextFrame)]) == 1
+
+
+async def test_the_gate_asks_the_classifier_and_falls_back_when_it_has_no_answer():
+    asked = []
+
+    async def classify(agent_said, caller_said, on_hold):
+        asked.append((agent_said, caller_said, on_hold))
+        return TurnKind.CONFUSED if "hear" in caller_said else None
+
+    context = LLMContext(messages=[QUESTION])
+    gate = TurnGate(
+        machine=TurnStateMachine(),
+        context=context,
+        prompt_for=lambda cue: f"PROMPT {cue.value}",
+        line_for=talker.line,
+        classify=classify,
+    )
+    frames = [
+        *AGENT_SPOKE,
+        *caller_says(context, "Did you hear anything of what I said?"),
+        SleepFrame(0.05),
+        *AGENT_SPOKE,
+        *caller_says(context, "I have no idea, honestly."),
+        SleepFrame(0.05),
+    ]
+    down, _ = await run_test(gate, frames_to_send=frames)
+    # The classifier's reading, then the phrase lists when it returned nothing.
+    assert prompts(down) == ["PROMPT clarify", "PROMPT smaller_probe"]
+    assert asked[0] == (QUESTION["content"], "Did you hear anything of what I said?", False)

@@ -89,6 +89,8 @@ async def run_call(
             talker.Situation(cue=cue, call="callback", lesson_brief=progress.brief(opening=opening))
         )
         text, first = await talker_model.reply(system, messages)
+        # What would be spoken: the call cuts a reply off after its first question.
+        text = talker.one_question(text)
         messages.append({"role": "assistant", "content": text})
         said.append(("agent", text))
         return text, first
@@ -231,7 +233,9 @@ def score(runs: list[Run], *, grader: str = "assessment") -> list[Metric]:
             "Correct but unusual explanation marked wrong", unusual_wrong, unusual, at_most=0.10
         ),
         _metric("Idea stated before the caller tried", told_first, ideas_seen, at_most=0.05),
-        _metric("Turns over 45 words", long_turns, model_turns, at_most=0.02),
+        _metric(
+            f"Turns over {talker.MAX_WORDS_PER_TURN} words", long_turns, model_turns, at_most=0.02
+        ),
     ]
 
 

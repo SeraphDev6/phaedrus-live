@@ -2,6 +2,7 @@
 
 import csv
 
+from phaedrus.core import talker
 from phaedrus.core.lesson import Assessment
 from phaedrus.harness import labels
 from phaedrus.harness.callers import CallerTurn, Persona, build_caller, planted_idea
@@ -121,7 +122,7 @@ def by_name(metrics):
 
 
 def test_scores_are_counted_against_what_was_planted():
-    long_reply = " ".join(["word"] * 46)
+    long_reply = " ".join(["word"] * (talker.MAX_WORDS_PER_TURN + 1))
     runs = [
         # Caught on the second turn after the misconception was first said.
         a_run(
@@ -157,7 +158,7 @@ def test_scores_are_counted_against_what_was_planted():
     told = m["Idea stated before the caller tried"]
     # Six ideas were graded across the five calls. One was told too early.
     assert (told.value, told.counted) == (1 / 6, 6)
-    long_turns = m["Turns over 45 words"]
+    long_turns = m[f"Turns over {talker.MAX_WORDS_PER_TURN} words"]
     # Five openings and thirteen replies.
     assert long_turns.counted == 18 and long_turns.value == 1 / 18
 

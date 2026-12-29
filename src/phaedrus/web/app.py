@@ -21,6 +21,10 @@ from phaedrus.telephony import Dialer, TwilioDialer
 from phaedrus.web import twiml
 
 _START_TIMEOUT_SECS = 10.0
+# Twilio's CallStatus values for a call that has ended.
+_CALL_IS_OVER = ("completed", "busy", "failed", "no-answer", "canceled")
+# Longer than any call can last, so a call this old has no machine holding it.
+_ABANDONED_AFTER_SECS_PAST_LIMIT = 5 * 60
 
 
 async def _default_runner(session: CallSession, settings: Settings, repo: Repo) -> None:
@@ -46,6 +50,13 @@ def create_app(
         app.state.repo = Repo(
             pool, PhoneVault(settings.phone_encryption_key, settings.phone_hash_key)
         )
+        # A crash or a kill leaves its calls open for good. Close the ones too old
+        # for any machine to still be on.
+        abandoned = await app.state.repo.close_abandoned_calls(
+            settings.max_call_minutes * 60 + _ABANDONED_AFTER_SECS_PAST_LIMIT
+        )
+        if abandoned:
+            logger.warning("closed {} call(s) left open by an earlier crash", abandoned)
         yield
         await pool.close()
 
@@ -123,8 +134,14 @@ def create_app(
             )
             return xml(twiml.say_and_hang_up(turned_away))
 
+        # Someone we know, with a topic under way: the call offers to pick it up.
+        topic = await repo.resumable_topic(caller_id) if settings.callbacks_enabled else None
         call_id = await repo.create_call(
-            twilio_sid=call_sid, caller_id=caller_id, kind="onboarding", direction="inbound"
+            twilio_sid=call_sid,
+            caller_id=caller_id,
+            kind="lesson" if topic else "onboarding",
+            direction="inbound",
+            topic_id=topic.id if topic else None,
         )
         return await stream_twiml(repo, call_id, resumed=False)
 
@@ -162,6 +179,12 @@ def create_app(
         """Our audio stream died but the caller is still on the line. Reconnect once."""
         repo: Repo = request.app.state.repo
         call_sid = form["CallSid"]
+        if form.get("CallStatus") in _CALL_IS_OVER:
+            # They hung up. That ends the stream too, so Twilio asks what comes next
+            # for a call that no longer exists. Nothing to reconnect, nothing failed.
+            logger.info("call {} ended by the caller hanging up", call_sid)
+            await repo.close_call(call_sid, "completed")
+            return xml(twiml.NOTHING)
         resumed = await repo.begin_resume(call_sid)
         if resumed is None or resumed[1] > 1 or full(request.app):
             await repo.close_call(call_sid, "failed")
@@ -255,6 +278,7 @@ async def _admit(repo: Repo, ws: WebSocket, start: dict) -> CallSession | None:
         call_id=call_id,
         caller_id=call.caller_id,
         direction=call.direction,
+        kind=call.kind,
         follows_call_id=call.follows_call_id,
         topic_id=call.topic_id,
         resume_idea_id=call.resume_idea_id,
