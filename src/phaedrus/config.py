@@ -25,6 +25,15 @@ class Settings(BaseSettings):
     payments_enabled: bool = False
     sms_enabled: bool = False
 
+    # --- who runs this copy (shown on the public pages) ---
+    # Where the landing page lives. GitHub Pages serves it, so this is not the
+    # address Twilio reaches the app at (that is public_base_url, below).
+    site_url: str = "https://phaedrus.live"
+    operator_name: str = "SeraphDev LLC"
+    contact_email: str = "wesley@seraphdev.com"
+    # AGPL: callers must be offered the source of what they are talking to.
+    source_url: str = "https://github.com/SeraphDev6/phaedrus-live"
+
     # --- where we live ---
     # The public https origin Twilio reaches us at, with no trailing slash.
     # Signatures are checked against it and the stream URL is built from it.

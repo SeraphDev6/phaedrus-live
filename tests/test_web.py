@@ -66,6 +66,14 @@ def test_health(client):
     assert client.get("/healthz").json() == {"ok": True, "active_calls": 0}
 
 
+@pytest.mark.parametrize("path", ["/", "/privacy", "/terms"])
+def test_public_pages_are_served(client, path):
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert "SeraphDev LLC" in response.text
+
+
 @pytest.mark.parametrize("path", ["/voice/inbound", "/voice/resume", "/voice/status"])
 def test_webhooks_reject_anything_twilio_did_not_sign(client, path):
     assert post(client, path, {"CallSid": "CA1"}, sign=False).status_code == 403
